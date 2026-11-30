@@ -7,42 +7,12 @@ testing run `python -m tests.browser_fixture`, then open port 8012.
 import tempfile
 import uvicorn
 
-import web_app
+import web_server
 from functions import rdf_service
 from functions.rdf_models import property_catalog, KB, UNIT_BASE
 from functions.rdf_store import RDFStore, add_statement, predicate
 from rdflib import Literal, URIRef, XSD
 from tests.test_rdf_writes import MemoryRuntime
-
-
-def sample_entity(name, qid, claims):
-    properties = {
-        p["field"]: {
-            "property_id": p["property_id"],
-            "label": p["label"],
-            "value_type": p["value_type"],
-            "claims": [],
-        }
-        for p in property_catalog()
-    }
-    for field, value, unit in claims:
-        properties[field]["claims"].append(
-            {
-                "value": value,
-                "unit": unit,
-                "evidence": "Fixture source",
-                "warnings": [],
-                "value_candidates": [],
-                "value_id": "Q2" if field == "manufacturer" else None,
-            }
-        )
-    return {
-        "name": name,
-        "subject_id": qid,
-        "subject_candidates": [{"id": qid, "name": name}] if qid else [],
-        "warnings": [],
-        "properties": properties,
-    }
 
 
 def main():
@@ -68,43 +38,31 @@ def main():
             "rebuild": None,
             "endpoint": "in-memory test",
         }
-        web_app.extract = lambda text: {
+        web_server.extract_entities = lambda text: {
             "entities": [
-                sample_entity(
-                    "Keyboard",
-                    "Q1",
-                    [
-                        ("keys", "61", None),
-                        ("width", "81", "cm"),
-                        ("manufacturer", "Maker", None),
-                    ],
-                ),
-                sample_entity("Test Synth", None, [("keys", "73", None)]),
+                {
+                    "name": "Keyboard",
+                    "keys": [{"value": "61", "unit": None, "evidence": "Fixture"}],
+                    "width": [{"value": "81", "unit": "cm", "evidence": "Fixture"}],
+                    "manufacturer": [{"value": "Maker", "evidence": "Fixture"}],
+                },
+                {
+                    "name": "Test Synth",
+                    "keys": [{"value": "73", "unit": None, "evidence": "Fixture"}],
+                },
             ]
         }
-        web_app.add_name_suggestions = lambda result: result
+        from functions import resolve_local
 
-        def inspect(qid):
-            rows = []
-            for p in property_catalog():
-                for value in runtime.graph.objects(
-                    KB[qid], predicate("direct/", p["property_id"])
-                ):
-                    rows.append(
-                        {
-                            "property": {
-                                "type": "uri",
-                                "value": str(KB[p["property_id"]]),
-                            },
-                            "value": {"type": "literal", "value": str(value)},
-                        }
-                    )
-            return {"id": qid, "properties": rows}
-
-        web_app.inspect_entity = inspect
+        resolve_local.search_local = lambda name: (
+            [{"id": "Q1"}]
+            if name == "Keyboard"
+            else [{"id": "Q2"}] if name == "Maker" else []
+        )
+        web_server.add_name_suggestions = lambda result: result
         print("Disposable browser fixture http://127.0.0.1:8012", flush=True)
         uvicorn.run(
-            web_app.create_app(),
+            web_server.create_app(),
             host="127.0.0.1",
             port=8012,
             workers=1,

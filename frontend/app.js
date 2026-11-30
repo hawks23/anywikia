@@ -11,7 +11,11 @@ function el(tag, text, cls) {
 async function request(url, options) {
   const response = await fetch(url, options);
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || "Request failed. Please retry.");
+  if (!response.ok) {
+    const error = new Error(data.error || "Request failed. Please retry.");
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 function field(label, value, change) {
@@ -38,7 +42,7 @@ function currencyField(value, change) {
 }
 let recordCache = new Map();
 function fetchRecord(qid) {
-  if (!recordCache.has(qid)) recordCache.set(qid, request(`/api/entities/${encodeURIComponent(qid)}`).catch(error => {
+  if (!recordCache.has(qid)) recordCache.set(qid, request(`/entities/${encodeURIComponent(qid)}`).catch(error => {
     recordCache.delete(qid); throw error;
   }));
   return recordCache.get(qid);
@@ -48,7 +52,7 @@ function recordPanel(candidate, entity, confirmMatch) {
   const choiceHeader = el("div", undefined, "candidate-header");
   const candidateName = el("strong", candidate.name || `Loading name for ${candidate.id}…`);
   choiceHeader.append(candidateName);
-  graphRequest("inspect", {entity_id:candidate.id}).then(record => {
+  fetchRecord(candidate.id).then(record => {
     candidate.name = record.name;
     candidateName.textContent = `${record.name} (${candidate.id})`;
   }).catch(() => { candidateName.textContent = candidate.name || `Name unavailable (${candidate.id}) · retry confirmation`; });
@@ -68,7 +72,7 @@ function recordPanel(candidate, entity, confirmMatch) {
     confirm.className = "confirm-match processing";
     confirm.setAttribute("role", "status");
     try {
-      const record = await graphRequest("inspect", {entity_id:candidate.id});
+      const record = await fetchRecord(candidate.id);
       confirmMatch({id:candidate.id, name:record.name});
     } catch (error) {
       choice.append(el("p", error.message, "warning"));
@@ -91,14 +95,14 @@ function recordPanel(candidate, entity, confirmMatch) {
     try {
       const record = await fetchRecord(candidate.id);
       body.replaceChildren(el("p", "Stored direct properties. Qualifiers and references are not shown. Unit URIs are displayed as stored; they are not inferred.", "small"));
-      if (!record.properties.length) body.append(el("p", "No direct properties found."));
-      for (const row of record.properties) {
+      if (!record.statements.length) body.append(el("p", "No direct properties found."));
+      for (const row of record.statements) {
         const line = el("div", undefined, "rdf-row");
-        const pid = row.property.value.split("/").pop();
-        line.append(el("strong", `${row.propertyLabel?.value || pid} · ${pid}`));
-        line.append(el("span", row.valueLabel?.value || row.value.value));
-        if (row.valueLabel) line.append(el("small", row.value.value));
-        if (row.unit) line.append(el("small", `Stored unit: ${row.unit.value}`));
+        const pid = row.property_id;
+        line.append(el("strong", `${row.label || pid} · ${pid}`));
+        line.append(el("span", row.value_label || row.value));
+        if (row.value_label) line.append(el("small", row.value));
+        if (row.unit_uri) line.append(el("small", `Stored unit: ${row.unit_uri}`));
         body.append(line);
       }
       loaded = true;
@@ -165,7 +169,7 @@ function render() {
       try {
         const record = await fetchRecord(qid);
         if (version !== comparisonVersion) return;
-        for (const view of comparisonViews) view.show(compareClaim(view.prop, view.claim, record.properties), null, qid);
+        for (const view of comparisonViews) view.show(compareClaim(view.prop, view.claim, record.statements), null, qid);
       } catch (error) {
         if (version !== comparisonVersion) return;
         for (const view of comparisonViews) view.show(null, "Comparison unavailable · retry");
@@ -210,7 +214,6 @@ function render() {
       entity.subject_id = candidate.id;
       entity.review_match = candidate.id;
       entity.confirmed = true;
-      entity.pending_preview = null;
       for (const prop of Object.values(entity.properties)) for (const claim of prop.claims) claim.statement = null;
       entity.name_edited = false;
       entity.demo_added = false;
@@ -231,7 +234,7 @@ function render() {
     nameEditor.append(el("summary", "Edit name"));
     nameEditor.append(field("Keyboard name", entity.name, value => {
       entity.name = value; entity.review_match = null; entity.name_edited = true;
-      entity.confirmed = false; entity.pending_preview = null;
+      entity.confirmed = false;
       summaryName.textContent = value || "Unnamed keyboard";
       summaryStatus.textContent = `${propertySummary} · Name changed — confirm identity`;
       badge.textContent = "NAME EDITED · REVIEW MATCH"; badge.className = "chip unresolved";
@@ -314,8 +317,8 @@ function render() {
           comparison.replaceChildren(el("span", (result?.status === "conflict" ? "Stored value differs · select this property to update it" : result?.label) || message));
           if (result?.stored.length) {
             const values = [...new Set(result.stored.map(row => {
-              const value = row.valueLabel?.value || row.value.value;
-              const unit = friendlyUnit(row.unit?.value);
+              const value = row.value_label || row.value;
+              const unit = friendlyUnit(row.unit_uri);
               return unit ? `${value} ${unit}` : value;
             }))];
             comparison.append(el("small", `RDF ${qid}: ${values.join("; ")}`));
@@ -363,7 +366,6 @@ function render() {
       entity.name_edited = false;
       entity.demo_added = true;
       entity.confirmed = true;
-      entity.pending_preview = null;
       summaryName.textContent = entity.name;
       summaryStatus.textContent = `${propertySummary} · New entity ready to create`;
       nameEditor.querySelector("input").value = entity.name;
@@ -373,7 +375,7 @@ function render() {
       warnings.hidden = true;
       matchingTitle.textContent = "Inspect or change match";
       newEntityMessage.className = "success";
-      newEntityMessage.textContent = "New entity confirmed. Review properties, then preview and save below.";
+      newEntityMessage.textContent = "New entity confirmed. Review properties, then save below.";
       entity.write_record = null;
       render();
     };
@@ -402,8 +404,20 @@ $("sample").onclick = () => {
   $("source").value = "Yamaha manufactured the Yamaha P-150. The Yamaha P-150 has a width of 1385 mm and 88 keys. The Aurora Testboard X9 has 73 keys and a width of 1100 mm.";
   $("source").dispatchEvent(new Event("input"));
 };
-// Both input paths end at /api/extract and create the same review draft.
-async function startExtraction(file = null) {
+// Text and OCR follow the same two steps: extract facts, then match local names.
+let pendingFile = null;
+function selectSourceFile(file) {
+  if ($("run").disabled) return;
+  if (!file || !/\.(pdf|png|jpe?g|webp)$/i.test(file.name) || !file.size || file.size > 20 * 1024 * 1024) {
+    pendingFile = null;
+    $("source-file").value = "";
+    $("status").textContent = file ? "Choose one PDF, PNG, JPEG or WebP file up to 20 MB." : "Ready when you are.";
+    return;
+  }
+  pendingFile = file;
+  $("status").textContent = `${file.name} selected · click Extract & match to run OCR, then extract facts.`;
+}
+async function startExtraction(file = pendingFile) {
   if ($("run").disabled) return;
   let text = $("source").value.trim();
   if (!file && !text) { $("status").textContent = "Enter a passage or upload a file."; return; }
@@ -415,25 +429,29 @@ async function startExtraction(file = null) {
   controls.forEach(control => { control.disabled = true; });
   $("run").textContent = "Working…";
   const start = Date.now();
-  let stage = file ? "Reading file with OCR; page progress is in the server terminal" : "Extracting facts and matching names";
+  let stage = file ? "OCR running: reading your document" : "Extraction running: identifying facts";
   const showProgress = () => { $("status").textContent = `${stage} · ${Math.floor((Date.now()-start)/1000)}s`; };
   showProgress();
   const timer = setInterval(showProgress, 1000);
   try {
     if (file) {
-      const status = await request("/api/graph/status");
+      const status = await request("/status");
       const form = new FormData();
       form.append("file", file);
       // The browser adds the multipart Content-Type and boundary automatically.
       const result = await request("/ocr", {method:"POST", headers:{"X-Anywikia-CSRF":status.csrf}, body:form});
       text = result.text;
+      pendingFile = null;
+      $("source-file").value = "";
       $("source").value = text;
       $("source").dispatchEvent(new Event("input"));
     }
     // Preserve the complete OCR text; never silently truncate a long document.
     if (text.length > 20000) throw new Error("OCR text exceeds the 20,000-character extraction limit. The full text is in the source box; shorten it, then click Extract & match.");
-    stage = "Extracting facts and matching names"; showProgress();
-    const data = await request("/api/extract", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({text})});
+    stage = "Extraction running: identifying facts"; showProgress();
+    const extracted = await request("/extract", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({text})});
+    stage = "Matching running: looking up names in QLever"; showProgress();
+    const data = await request("/match", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(extracted)});
     original = data; draft = structuredClone(data); sourceText = text;
     render(); $("download").disabled = false;
     $("status").textContent = `Ready to review · ${data.entities.length} keyboard(s).`;
@@ -442,14 +460,14 @@ async function startExtraction(file = null) {
     clearInterval(timer);
     controls.forEach(control => { control.disabled = false; });
     $("run").textContent = "Extract & match";
-    $("source-file").value = "";
+    if (!pendingFile) $("source-file").value = "";
   }
 }
 
 $("run").onclick = () => startExtraction();
 $("source-file").addEventListener("change", event => {
   const file = event.target.files[0];
-  if (file) startExtraction(file);
+  selectSourceFile(file);
 });
 $("upload-zone").addEventListener("dragover", event => {
   event.preventDefault();
@@ -461,7 +479,7 @@ $("upload-zone").addEventListener("drop", event => {
   $("upload-zone").classList.toggle("dragging", false);
   if ($("run").disabled) return;
   if (event.dataTransfer.files.length !== 1) { $("status").textContent = "Drop one PDF or image at a time."; return; }
-  startExtraction(event.dataTransfer.files[0]);
+  selectSourceFile(event.dataTransfer.files[0]);
 });
 $("download").onclick = () => {
   const data = {format:"anywikia-review-v1", source:sourceText, original, review:draft, rdf_written:draft.entities.some(entity => entity.saved_operation)};

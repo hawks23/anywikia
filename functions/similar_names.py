@@ -5,12 +5,13 @@ saved to disk. Candidates have P1 (number of keys) or the application Keyboard
 type, so newly created keyboards remain discoverable without a key count.
 Suggestions never assign an ID: the user must inspect and confirm a candidate.
 """
+
 import logging
 from threading import Lock
 from time import monotonic
 
 import httpx
-from local_rdf import SPARQL_ENDPOINT
+from functions.config import SPARQL_ENDPOINT
 
 BASE = "https://keyboards.wikibase.cloud/entity/"
 CACHE_SECONDS = 300
@@ -30,8 +31,13 @@ def distance(a, b):
     for i, char_a in enumerate(a, 1):
         current = [i]
         for j, char_b in enumerate(b, 1):
-            current.append(min(current[-1] + 1, previous[j] + 1,
-                               previous[j - 1] + (char_a != char_b)))
+            current.append(
+                min(
+                    current[-1] + 1,
+                    previous[j] + 1,
+                    previous[j - 1] + (char_a != char_b),
+                )
+            )
         previous = current
     return previous[-1]
 
@@ -50,14 +56,22 @@ SELECT DISTINCT ?entity ?name ?label WHERE {
  OPTIONAL { ?entity rdfs:label ?label . FILTER(LANG(?label) = "en") }
 } ORDER BY ?entity ?name
 """
-    response = httpx.post(SPARQL_ENDPOINT, data={"query": query},
-                          headers={"Accept": "application/sparql-results+json"}, timeout=20)
+    response = httpx.post(
+        SPARQL_ENDPOINT,
+        data={"query": query},
+        headers={"Accept": "application/sparql-results+json"},
+        timeout=20,
+    )
     response.raise_for_status()
-    return [{"id": row["entity"]["value"].removeprefix(BASE),
-             "name": row.get("label", row["name"])["value"],
-             "matched_name": row["name"]["value"],
-             "normalized": normalize(row["name"]["value"])}
-            for row in response.json()["results"]["bindings"]]
+    return [
+        {
+            "id": row["entity"]["value"].removeprefix(BASE),
+            "name": row.get("label", row["name"])["value"],
+            "matched_name": row["name"]["value"],
+            "normalized": normalize(row["name"]["value"]),
+        }
+        for row in response.json()["results"]["bindings"]
+    ]
 
 
 def cached_names():
@@ -79,6 +93,7 @@ def invalidate_name_cache():
     global _cache, _loaded_at
     with _lock:
         _cache, _loaded_at = None, 0.0
+
 
 # Confirmed graph writes invalidate this in-memory cache.
 
@@ -121,5 +136,7 @@ def add_name_suggestions(result):
             entity["name_suggestions"] = suggest_names(entity["name"])
         except (httpx.HTTPError, ValueError, KeyError) as error:
             logging.getLogger(__name__).warning("Similar-name lookup failed: %s", error)
-            entity["suggestion_error"] = "Similar-name suggestions unavailable. Try extraction again later."
+            entity["suggestion_error"] = (
+                "Similar-name suggestions unavailable. Try extraction again later."
+            )
     return result

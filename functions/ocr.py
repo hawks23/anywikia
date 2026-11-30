@@ -224,9 +224,7 @@ def transcribe_document(input_path):
 def main():
     """Accept one file path and print the resulting text."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "input", nargs="?", default=ROOT / "image.png", help="Image or PDF path"
-    )
+    parser.add_argument("input", help="Image or PDF path")
     args = parser.parse_args()
     print(transcribe_document(args.input))
 

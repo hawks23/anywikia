@@ -8,8 +8,21 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field
 from rdflib import Literal, Namespace, URIRef, XSD
 
-from functions.pydantic_models import PROPERTY_FIELDS, validate_mapped_property
-from functions.review_validation import COUNT_PROPERTIES
+from functions.pydantic_models import PROPERTY_FIELDS, property_definitions
+
+COUNT_PROPERTIES = {
+    "P1",
+    "P8",
+    "P10",
+    "P12",
+    "P13",
+    "P14",
+    "P15",
+    "P20",
+    "P21",
+    "P22",
+    "P29",
+}
 
 KB = Namespace("https://keyboards.wikibase.cloud/entity/")
 BASE = "https://keyboards.wikibase.cloud/"
@@ -53,6 +66,7 @@ COUNT_LABELS = {
 
 
 class ClaimEdit(BaseModel):
+    """One selected property edit; a replacement identifies its original statement."""
     model_config = ConfigDict(extra="forbid")
     property_id: str
     value: str = Field(max_length=4000)
@@ -62,11 +76,15 @@ class ClaimEdit(BaseModel):
     create_value_entity: bool = False
     action: Choice["add", "replace"] = "add"
     statement: str | None = None
+    expected_version: str | None = (
+        None  # From GET /entities/{qid}; required for replacement.
+    )
     evidence: str = Field(default="", max_length=20000)
     manual: bool = False
 
 
 class WriteRequest(BaseModel):
+    """Domain input for saving one confirmed keyboard and its selected claims."""
     model_config = ConfigDict(extra="forbid")
     mode: Choice["existing", "new"]
     confirmed: bool = False
@@ -78,18 +96,20 @@ class WriteRequest(BaseModel):
 
 
 def entity_uri(qid):
+    """Validate a local QID before constructing its RDF URI."""
     if not isinstance(qid, str) or not re.fullmatch(r"Q[1-9][0-9]*", qid):
         raise ValueError("Choose a valid local entity ID.")
     return KB[qid]
 
 
 def property_catalog():
+    """Return the trusted editable-property definitions used by API and browser."""
     return [
         dict(
             field=field,
             property_id=pid,
             label=label,
-            value_type=validate_mapped_property(pid, label)["wikibase_value_type"],
+            value_type=property_definitions()[pid]["wikibase_value_type"],
             units=UNIT_CHOICES.get(pid, []),
             count=pid in COUNT_PROPERTIES,
         )

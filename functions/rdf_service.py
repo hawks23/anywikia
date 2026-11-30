@@ -14,20 +14,6 @@ _job_lock = Lock()
 _job = None
 
 
-def initialize_graph():
-    """Start or recover the managed graph without discarding saved updates."""
-    result = runtime.initialize()
-    return result
-
-
-def initialize_query_ui(port=8178):
-    """Start the query editor against this checkout's managed graph."""
-    from functions.qlever_ui import start_query_ui
-
-    result = start_query_ui(runtime, port)
-    return result
-
-
 def status():
     """Report graph readiness and the latest rebuild job for the browser."""
     ready, message = False, ""
@@ -44,7 +30,7 @@ def status():
         if job["status"] == "running":
             job = {
                 "status": "interrupted",
-                "message": "Rebuild was interrupted. Run python tests/start_qlever.py to recover before editing.",
+                "message": "Rebuild was interrupted. Run python -m functions.setup_graph to recover before editing.",
             }
     return {
         "ready": ready,
@@ -55,39 +41,10 @@ def status():
     }
 
 
-def preview_change(payload):
-    """Validate and persist a proposed change; leave the graph untouched."""
-    return store.preview(payload)
-
-
-def confirm_change(payload):
-    """Apply a confirmed preview idempotently and invalidate name suggestions."""
-    result = store.commit(payload.get("preview_id"), payload.get("confirmed"))
-    invalidate_name_cache()
-    return result
-
-
-def inspect_graph_entity(qid):
-    """Read statement identities needed to choose a safe replacement."""
-    return store.inspect(qid)
-
-
-def search_graph_entities(text):
-    """Find local entity-valued property candidates for human confirmation."""
-    return {"matches": store.search(text)}
-
-
-def verify_graph(payload):
-    """Execute a generated read-only query for the requested entity/property."""
-    return store.verify_query(
-        payload.get("entity_id"), payload.get("property_id") or None
-    )
-
-
-def rebuild_graph(payload):
+def export_graph(confirmed):
     """Start one background export/rebuild job after explicit confirmation."""
     global _job
-    if payload.get("confirmed") is not True:
+    if confirmed is not True:
         raise ValueError("Confirm the RDF export and index rebuild first.")
     runtime.assert_ready()
     if not _job_lock.acquire(blocking=False):

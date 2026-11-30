@@ -6,8 +6,8 @@ body can arrive in several messages, so Content-Length alone is not sufficient.
 """
 
 import secrets
-import subprocess
 
+from openai import OpenAIError, APITimeoutError
 import httpx
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -60,7 +60,7 @@ class LocalRequestMiddleware:
         if origin and origin != "http://" + host:
             return await reject(403, "Cross-origin requests are not allowed.")
         is_upload = scope["path"] == "/ocr"
-        if is_upload or scope["path"].startswith("/api/graph/"):
+        if scope["path"] in {"/ocr", "/changes", "/export"}:
             token = headers.get("x-anywikia-csrf", "")
             if not secrets.compare_digest(token.encode(), self.csrf_token.encode()):
                 return await reject(403, "Reload the page before using graph actions.")
@@ -121,10 +121,16 @@ def install_error_handlers(app):
     async def invalid_value(request, error):
         return error_response(400, str(error))
 
-    @app.exception_handler(subprocess.TimeoutExpired)
-    async def extraction_timeout(request, error):
+    @app.exception_handler(APITimeoutError)
+    async def model_timeout(request, error):
         return error_response(
-            504, "Pipeline exceeded five minutes. Try a shorter passage."
+            504, "CampusAI timed out. Try a shorter input or check the service."
+        )
+
+    @app.exception_handler(OpenAIError)
+    async def model_failure(request, error):
+        return error_response(
+            502, "CampusAI request failed. Check the model and API configuration."
         )
 
     @app.exception_handler(httpx.HTTPError)

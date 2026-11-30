@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync('frontend/app.js', 'utf8');
-const inputCode = source.slice(source.indexOf('async function startExtraction'), source.indexOf('$("download").onclick'));
+const inputCode = source.slice(source.indexOf('let pendingFile'), source.indexOf('$("download").onclick'));
 
 function setup() {
   const nodes = {};
@@ -31,13 +31,13 @@ function setup() {
   let {context, nodes, calls} = setup();
   context.$('source').value = 'Typed text';
   await context.startExtraction();
-  assert.deepEqual(calls.map(c=>c.url), ['/api/extract']);
+  assert.deepEqual(calls.map(c=>c.url), ['/extract', '/match']);
   assert.equal(JSON.parse(calls[0].options.body).text, 'Typed text');
 
   ({context, nodes, calls} = setup());
   const file = {name:'manual.pdf', size:100};
   await context.startExtraction(file);
-  assert.deepEqual(calls.map(c=>c.url), ['/api/graph/status', '/ocr', '/api/extract']);
+  assert.deepEqual(calls.map(c=>c.url), ['/status', '/ocr', '/extract', '/match']);
   assert.equal(calls[1].options.body.file, file);
   assert.equal(calls[1].options.headers['X-Anywikia-CSRF'], 'token');
   assert.equal(JSON.parse(calls[2].options.body).text, nodes.source.value);
@@ -47,7 +47,7 @@ function setup() {
   ({context, nodes, calls} = setup());
   context.request = async url => { calls.push(url); if(url.endsWith('/status')) return {csrf:'token'}; throw Error('OCR unavailable'); };
   await context.startExtraction(file);
-  assert.deepEqual(calls, ['/api/graph/status', '/ocr']);
+  assert.deepEqual(calls, ['/status', '/ocr']);
   assert.equal(nodes.status.textContent, 'OCR unavailable');
   assert.equal(nodes.run.disabled, false);
 
@@ -55,7 +55,7 @@ function setup() {
   context.request = async url => { calls.push(url); return url.endsWith('/status') ? {csrf:'token'} : {text:'x'.repeat(20001)}; };
   await context.startExtraction(file);
   assert.equal(nodes.source.value.length, 20001);
-  assert.equal(calls.includes('/api/extract'), false);
+  assert.equal(calls.includes('/extract'), false);
   assert.match(nodes.status.textContent, /20,000/);
 
   ({context, nodes, calls} = setup());
@@ -67,11 +67,30 @@ function setup() {
   assert.equal(calls.length, 0);
   assert.equal(context.draft.entities[0].name, 'existing review');
 
-  // Both drop and file-picker events call the same pipeline.
-  const received = [];
-  context.startExtraction = file => received.push(file);
+  // Selecting or dropping only queues a file; clicking starts the pipeline.
+  ({context, nodes, calls} = setup());
   nodes['source-file'].listeners.change({target:{files:[file]}});
+  assert.equal(calls.length, 0);
+  assert.match(nodes.status.textContent, /selected/);
+  await nodes.run.onclick();
+  assert.deepEqual(calls.map(c=>c.url), ['/status', '/ocr', '/extract', '/match']);
+  ({context, nodes, calls} = setup());
   nodes['upload-zone'].listeners.drop({preventDefault(){},dataTransfer:{files:[file]}});
-  assert.deepEqual(received, [file, file]);
+  assert.equal(calls.length, 0);
+  await nodes.run.onclick();
+  assert.deepEqual(calls.map(c=>c.url), ['/status', '/ocr', '/extract', '/match']);
+
+  // The page reports the active stage while the request is in progress.
+  ({context, nodes, calls} = setup());
+  const stages = [];
+  const request = context.request;
+  context.request = async (url, options) => {
+    stages.push([url, nodes.status.textContent]);
+    return request(url, options);
+  };
+  await context.startExtraction(file);
+  assert.match(stages.find(([url]) => url === '/ocr')[1], /OCR running/);
+  assert.match(stages.find(([url]) => url === '/extract')[1], /Extraction running/);
+  assert.match(stages.find(([url]) => url === '/match')[1], /Matching running/);
   console.log('Source input checks passed: text, upload, drop, OCR failure, length limit and draft protection.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

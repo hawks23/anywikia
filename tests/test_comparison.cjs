@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const {compareClaim, decimalKey} = require('../frontend/comparison.js');
-const row = (pid,value,unit) => ({property:{value:`https://keyboards.wikibase.cloud/entity/${pid}`},value:{value},...(unit ? {unit:{value:`http://www.wikidata.org/entity/${unit}`}} : {})});
+const row = (pid,value,unit) => ({property_id:pid, value, unit_uri:unit ? `http://www.wikidata.org/entity/${unit}` : null});
 const quantity={property_id:'P2',value_type:'Quantity'};
 assert.equal(decimalKey('1385.00'),decimalKey('1.385e3'));
 assert.notEqual(decimalKey('9007199254740992'),decimalKey('9007199254740993'));

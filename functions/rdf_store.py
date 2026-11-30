@@ -1,13 +1,11 @@
-"""Preview, confirm, persist and verify small local graph changes.
+"""Validate reviewed edits, build RDF, apply one SPARQL update, and read it back.
 
-The browser never supplies SPARQL or trusted property types. Previews are saved
-server-side with a graph revision, an operation ID and exact RDF deltas. Retry
-after a network timeout verifies that operation instead of allocating another ID.
+A small operation journal allows the same save request to be retried safely.
+It is written only after the user confirms saving; there is no preview lifecycle.
 """
 
 import json
 import re
-import time
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -16,25 +14,49 @@ from rdflib import BNode, Graph, Literal, RDF, RDFS, SKOS, URIRef, XSD
 from rdflib.compare import to_isomorphic
 
 from functions.qlever_runtime import atomic_json, decode_term
-from functions.entity_catalog import display_name
+from functions.api_models import ChangeRequest
 from functions.rdf_models import (
     APP,
     BASE,
     KB,
     PROV,
     WB,
-    WriteRequest,
     entity_uri,
     property_catalog,
     value_terms,
 )
 
 
+def display_name(graph, subject):
+    """Prefer an English label, then another label, then the entity ID."""
+    labels = sorted(
+        graph.objects(subject, RDFS.label), key=lambda v: (v.language != "en", str(v))
+    )
+    return str(labels[0]) if labels else str(subject).removeprefix(str(KB))
+
+
+def statement_version(graph, statement):
+    """Fingerprint a statement and its quantity/reference data for safe replacement."""
+    relevant = Graph()
+    for triple in graph.triples((statement, None, None)):
+        relevant.add(triple)
+        # Follow only metadata links, not entity values with unrelated properties.
+        if (
+            str(triple[1]).startswith(BASE + "prop/statement/value/")
+            or triple[1] == PROV.wasDerivedFrom
+        ):
+            for detail in graph.triples((triple[2], None, None)):
+                relevant.add(detail)
+    return str(to_isomorphic(relevant).graph_digest())
+
+
 def predicate(kind, pid):
+    """Build a trusted property URI, for example direct/P2 or statement/P2."""
     return URIRef(BASE + "prop/" + kind + pid)
 
 
 def revision(graph):
+    """Fingerprint the graph to detect changes before retrying an uncertain save."""
     return str(to_isomorphic(graph).graph_digest())
 
 
@@ -69,6 +91,7 @@ def verification_report(additions, deletions, graph):
 
 
 def triples_text(triples):
+    """Serialize update triples as N-Triples; reject blank nodes we cannot address safely."""
     if any(isinstance(term, BNode) for triple in triples for term in triple):
         raise ValueError("Editing statements with blank-node terms is not supported.")
     graph = Graph()
@@ -111,10 +134,16 @@ def records(graph, target):
                     rows.append(
                         {
                             "statement": str(statement),
+                            "version": statement_version(graph, statement),
                             "subject": str(subject),
                             "property_id": pid,
                             "label": spec["label"],
                             "value": str(value),
+                            "value_label": (
+                                display_name(graph, value)
+                                if isinstance(value, URIRef)
+                                else None
+                            ),
                             "unit_uri": str(unit) if unit else None,
                             "value_id": (
                                 str(value).removeprefix(str(KB))
@@ -128,10 +157,43 @@ def records(graph, target):
                             and quantity_ok,
                         }
                     )
+            # Some imported data has only a direct triple. Show it for comparison,
+            # but do not invent a statement identity or offer unsafe replacement.
+            described = {
+                r["value"]
+                for r in rows
+                if r["subject"] == str(subject) and r["property_id"] == pid
+            }
+            for value in graph.objects(subject, predicate("direct/", pid)):
+                if str(value) not in described:
+                    rows.append(
+                        {
+                            "statement": None,
+                            "version": None,
+                            "subject": str(subject),
+                            "property_id": pid,
+                            "label": spec["label"],
+                            "value": str(value),
+                            "value_label": (
+                                display_name(graph, value)
+                                if isinstance(value, URIRef)
+                                else None
+                            ),
+                            "value_id": (
+                                str(value).removeprefix(str(KB))
+                                if isinstance(value, URIRef)
+                                and str(value).startswith(str(KB))
+                                else None
+                            ),
+                            "unit_uri": None,
+                            "replaceable": False,
+                        }
+                    )
     return rows
 
 
 def same_value(stored, value):
+    """Compare numbers by decimal value and other terms by their stored text."""
     if isinstance(value, Literal) and value.datatype == XSD.decimal:
         try:
             return Decimal(stored) == Decimal(str(value))
@@ -192,7 +254,7 @@ def build_change(graph, request, operation_id):
     """Build a new graph and human-readable plan without modifying the input."""
     if not request.confirmed:
         raise ValueError(
-            "Confirm the matched entity or confirm creation before previewing changes."
+            "Confirm the matched entity or confirm creation before saving changes."
         )
     name = request.name.strip()
     if not name:
@@ -294,6 +356,10 @@ def build_change(graph, request, operation_id):
                 raise ValueError(
                     "Choose an editable stored statement of this property to replace. Qualified or specially ranked statements require separate handling."
                 )
+            if claim.expected_version != row["version"]:
+                raise ValueError(
+                    "This stored statement changed or its version is missing. Refresh it before replacing."
+                )
             if claim.statement in replaced:
                 raise ValueError(
                     "The same stored statement cannot be replaced twice in one save."
@@ -311,7 +377,8 @@ def build_change(graph, request, operation_id):
             (
                 r
                 for r in current
-                if r["property_id"] == pid
+                if r["statement"]
+                and r["property_id"] == pid
                 and same_value(r["value"], value)
                 and r["unit_uri"] == (str(unit) if unit else None)
                 and (
@@ -401,7 +468,7 @@ def build_change(graph, request, operation_id):
 
 
 class RDFStore:
-    """Coordinate previews, idempotent writes and verification against one runtime."""
+    """Read entities and coordinate confirmed, idempotent writes against one runtime."""
 
     def __init__(self, runtime):
         self.runtime = runtime
@@ -409,8 +476,8 @@ class RDFStore:
     def inspect(self, qid):
         """Read only this entity, linked offers and their statement metadata.
 
-        Inspection is display data, not a save authorization. Preview and commit
-        independently read and validate the current graph revision.
+        Inspection is display data, not a save authorization. Saving independently
+        validates the current graph and the selected statement version.
         """
         target = entity_uri(qid)
         properties = property_catalog()
@@ -426,8 +493,8 @@ class RDFStore:
 SELECT DISTINCT ?s ?p ?o WHERE {{
   {target.n3()} (^{predicate("direct/", "P24").n3()})? ?root .
   ?root ({claims})? ?node .
-  ?node ({details})? ?s .
-  ?s ?p ?o .
+  {{ ?node ({details})? ?s . ?s ?p ?o . }}
+  UNION {{ ?node ?valuePredicate ?s . ?s <{RDFS.label}> ?o . BIND(<{RDFS.label}> AS ?p) }}
 }} LIMIT 100001
 """
         rows = self.runtime.query(query)["results"]["bindings"]
@@ -465,144 +532,76 @@ SELECT DISTINCT ?s ?p ?o WHERE {{
             found.values(), key=lambda r: (r["name"].casefold() != needle, r["name"])
         )[:30]
 
-    def preview(self, payload):
-        """Validate a request and persist exact RDF deltas without applying them."""
-        request = WriteRequest.model_validate(payload)
-        with self.runtime.exclusive():
-            self.runtime.assert_ready()
-            graph = self.runtime.snapshot()
-            preview_id = uuid.uuid4().hex
-            changed, qid, summary = build_change(graph, request, preview_id)
-            additions, deletions = set(changed) - set(graph), set(graph) - set(changed)
-            record = {
-                "id": preview_id,
-                "created": time.time(),
-                "status": "preview",
-                "target": qid,
-                "revision": revision(graph),
-                "additions": triples_text(additions),
-                "deletions": triples_text(deletions),
-                "summary": summary,
-                "request": request.model_dump(),
-            }
-            atomic_json(self.runtime.root / "changes" / (preview_id + ".json"), record)
-            return {
-                "preview_id": preview_id,
-                "entity_id": qid,
-                "summary": summary,
-                "new_entity": request.mode == "new",
-                "expires_in_seconds": 900,
-            }
+    def save(self, payload):
+        """Validate, apply and verify a confirmed request under the graph write lock.
 
-    def commit(self, preview_id, confirmed):
-        """Apply one approved preview, or verify its operation marker on retry."""
-        if (
-            confirmed is not True
-            or not isinstance(preview_id, str)
-            or not re.fullmatch(r"[a-f0-9]{32}", preview_id)
-        ):
-            raise ValueError("Confirm a valid server-generated preview first.")
+        Persist the exact RDF additions/deletions before sending them. On a retry,
+        the request ID identifies that same operation, even after a server restart.
+        A graph revision is used only to prevent an uncertain retry against changed
+        data. Ordinary replacements use the selected statement's version instead.
+        """
+        request = ChangeRequest.model_validate(payload)
+        if request.confirmed is not True:
+            raise ValueError("Confirm the changes before saving.")
+        operation_id = request.request_id
+        operation = URIRef("urn:anywikia:operation:" + operation_id)
+        path = self.runtime.root / "operations" / (operation_id + ".json")
         with self.runtime.exclusive():
             self.runtime.assert_ready()
-            path = self.runtime.root / "changes" / (preview_id + ".json")
-            if not path.exists():
-                raise ValueError("Preview not found. Prepare it again.")
-            record = json.loads(path.read_text(encoding="utf-8"))
             graph = self.runtime.snapshot()
+            if path.exists():
+                record = json.loads(path.read_text(encoding="utf-8"))
+                if record["request"] != request.model_dump():
+                    raise ValueError(
+                        "This request ID belongs to different changes. Retry the original request."
+                    )
+            else:
+                changed, qid, summary = build_change(graph, request, operation_id)
+                record = {
+                    "request": request.model_dump(),
+                    "target": qid,
+                    "revision": revision(graph),
+                    "summary": summary,
+                    "additions": triples_text(set(changed) - set(graph)),
+                    "deletions": triples_text(set(graph) - set(changed)),
+                }
+                atomic_json(path, record)
             additions = set(Graph().parse(data=record["additions"], format="nt"))
             deletions = set(Graph().parse(data=record["deletions"], format="nt"))
-            operation = URIRef("urn:anywikia:operation:" + preview_id)
             if (operation, RDF.type, APP.ConfirmedChange) in graph:
-                # Never reapply an already executed operation, even if later edits superseded it.
-                report = verification_report(additions, deletions, graph)
-                record["verification"] = report
-                record["status"] = (
-                    "committed" if report["verified"] else "applied_unverified"
-                )
-                atomic_json(path, record)
                 return {
                     "status": "already_applied",
                     "entity_id": record["target"],
-                    "operation_id": preview_id,
-                    **report,
+                    "operation_id": operation_id,
+                    "summary": record["summary"],
+                    **verification_report(additions, deletions, graph),
                 }
-            if record["status"] == "committed":
-                raise ValueError(
-                    "The graph no longer contains this committed change. Inspect it before making a new preview."
-                )
-            if time.time() - record["created"] > 900 and record["status"] == "preview":
-                raise ValueError(
-                    "Preview expired; review the current graph and preview again."
-                )
             if revision(graph) != record["revision"]:
                 raise ValueError(
-                    "The graph changed after this preview. Refresh stored values and preview again."
+                    "The graph changed during an uncertain save. Inspect it before starting a new request."
                 )
-            sparql = f"DELETE {{ {record['deletions']} }} INSERT {{ {record['additions']} }} WHERE {{ }}"
-            record["status"] = "submitted"
-            atomic_json(path, record)
-            update_error = None
+            # Values are serialized by RDFLib, never interpolated from raw browser text.
+            query = f"DELETE {{ {record['deletions']} }} INSERT {{ {record['additions']} }} WHERE {{ }}"
             try:
-                self.runtime.update(sparql)
-            except Exception as error:
-                update_error = error
+                self.runtime.update(query)
+            except Exception:
+                # A lost response does not prove failure: check the operation marker.
+                pass
             try:
                 after = self.runtime.snapshot()
-                report = verification_report(additions, deletions, after)
             except Exception as error:
-                after = Graph()
-                report = {"verified": False, "read_error": type(error).__name__}
-            verified = report["verified"]
-            record["verification"] = report
-            if not verified and (operation, RDF.type, APP.ConfirmedChange) in after:
-                record["status"] = "applied_unverified"
-                atomic_json(path, record)
-                return {
-                    "status": "applied_unverified",
-                    "entity_id": record["target"],
-                    "operation_id": preview_id,
-                    **report,
-                }
-            if not verified:
-                record["status"] = "uncertain"
-                atomic_json(path, record)
                 raise RuntimeError(
-                    "Update status uncertain. Use Verify or retry this same confirmation; do not create another entity. "
-                    + (
-                        "QLever did not acknowledge the request."
-                        if update_error
-                        else "Read-back verification failed."
-                    )
+                    "Cannot verify the save. Retry the same request ID and body."
+                ) from error
+            if (operation, RDF.type, APP.ConfirmedChange) not in after:
+                raise RuntimeError(
+                    "Update status uncertain. Retry the same request ID and body."
                 )
-            record["status"] = "committed"
-            atomic_json(path, record)
+            report = verification_report(additions, deletions, after)
             return {
-                "status": "updated",
-                "verified": True,
+                "status": "updated" if report["verified"] else "applied_unverified",
                 "entity_id": record["target"],
-                "operation_id": preview_id,
+                "operation_id": operation_id,
+                "summary": record["summary"],
+                **report,
             }
-
-    def verify_query(self, qid, pid=None):
-        """Generate and execute a safe entity/property SELECT with display labels."""
-        target = entity_uri(qid)
-        allowed = {p["property_id"] for p in property_catalog()}
-        if pid is not None and pid not in allowed:
-            raise ValueError("Unsupported verification property.")
-        # Query templates only. No browser-provided SPARQL or credential is forwarded.
-        property_filter = f"FILTER(?property = {KB[pid].n3()})" if pid else ""
-        query = f"""PREFIX kb: <{KB}>
-PREFIX kbt: <{BASE}prop/direct/>
-PREFIX wb: <{WB}>
-PREFIX rdfs: <{RDFS}>
-SELECT DISTINCT ?subject ?subjectLabel ?property ?propertyLabel ?value ?valueLabel ?unit WHERE {{
- {{ BIND({target.n3()} AS ?subject) ?subject ?predicate ?value . }}
- UNION {{ ?subject kbt:P24 {target.n3()} ; kbt:P25 ?value . BIND(kbt:P25 AS ?predicate) }}
- ?property wb:directClaim ?predicate . {property_filter}
- OPTIONAL {{ ?subject rdfs:label ?subjectLabel . FILTER(LANG(?subjectLabel) = "en") }}
- OPTIONAL {{ ?property rdfs:label ?propertyLabel . FILTER(LANG(?propertyLabel) = "en") }}
- OPTIONAL {{ ?value rdfs:label ?valueLabel . FILTER(LANG(?valueLabel) = "en") }}
- OPTIONAL {{ ?property wb:claim ?cp ; wb:statementProperty ?sp ; wb:statementValue ?vp .
- ?subject ?cp ?statement . ?statement ?sp ?value ; ?vp ?node . ?node wb:quantityUnit ?unit . }}
-}} LIMIT 200"""
-        return {"query": query, "results": self.runtime.query(query)}

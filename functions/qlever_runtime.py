@@ -2,7 +2,7 @@
 
 All Docker commands use argument arrays. Index generations and original RDF
 backups are retained; the old 7071 container is never touched. Run setup through
-handler.py or tests/start_qlever.py, not by importing this module.
+python -m functions.setup_graph, not by importing this module.
 """
 
 import hashlib
@@ -21,10 +21,11 @@ import httpx
 from rdflib import BNode, Graph, Literal, URIRef
 from rdflib.compare import isomorphic
 
-from local_rdf import PROJECT_DIR, RDF_PATH, RUNTIME_DIR, SPARQL_ENDPOINT
+from functions.config import RDF_PATH, RUNTIME_DIR, SPARQL_ENDPOINT
 
 
 def atomic_json(path, data):
+    """Write through a temporary file so a partial write cannot replace saved JSON."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
@@ -36,6 +37,7 @@ def atomic_json(path, data):
 
 
 def decode_term(term):
+    """Convert a SPARQL JSON result term into an RDFLib URI, blank node or literal."""
     if term["type"] == "uri":
         return URIRef(term["value"])
     if term["type"] == "bnode":
@@ -97,7 +99,7 @@ class QLeverRuntime:
         path = self.root / "config.json"
         if not path.exists():
             raise ValueError(
-                "Working graph is not initialized. Run python tests/start_qlever.py first."
+                "Working graph is not initialized. Run python -m functions.setup_graph first."
             )
         return json.loads(path.read_text(encoding="utf-8"))
 
@@ -106,7 +108,7 @@ class QLeverRuntime:
         path = self.root / "active.json"
         if not path.exists():
             raise ValueError(
-                "Working index is not initialized. Run python tests/start_qlever.py."
+                "Working index is not initialized. Run python -m functions.setup_graph."
             )
         data = json.loads(path.read_text(encoding="utf-8"))
         directory = (self.root / data["generation"]).resolve()
@@ -153,13 +155,13 @@ class QLeverRuntime:
         """Reject writes when recovery, ownership or persistent-runtime checks fail."""
         if (self.root / "recovery.json").exists():
             raise ValueError(
-                "An interrupted rebuild needs recovery. Run python tests/start_qlever.py."
+                "An interrupted rebuild needs recovery. Run python -m functions.setup_graph."
             )
         directory = self.active()
         info = self.inspect(self.name)
         if not info or not info["State"]["Running"]:
             raise ValueError(
-                "Working QLever is stopped. Run python tests/start_qlever.py."
+                "Working QLever is stopped. Run python -m functions.setup_graph."
             )
         mount = next(
             (m["Source"] for m in info["Mounts"] if m["Destination"] == "/index"), ""

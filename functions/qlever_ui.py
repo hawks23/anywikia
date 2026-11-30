@@ -99,3 +99,10 @@ def start_query_ui(runtime, port=8178):
     raise RuntimeError(
         f"UI or graph is not ready yet. Check docker logs {name}, then retry. Saved RDF is retained."
     )
+
+
+if __name__ == "__main__":
+    from functions.qlever_runtime import QLeverRuntime
+
+    result = start_query_ui(QLeverRuntime(), 8178)
+    print(f"QLever UI: {result['url']}")

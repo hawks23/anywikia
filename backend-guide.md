@@ -1,342 +1,320 @@
-# Understanding the Anywikia backend
+# Understanding the backend
 
-This guide describes the FastAPI implementation. Start here to learn the code;
-use [how-to-run.md](how-to-run.md) for installation and startup commands.
-The program still uses Python. FastAPI replaces the old built-in HTTP server,
-not the extraction or RDF algorithms. Vector search is not implemented.
+Read `web_server.py` first. Each route names the function that does its work.
+There is no dispatcher or extraction subprocess. The main pipeline is:
 
-## 1. The main idea
-
-Anywikia extracts musical-keyboard facts from text, helps a person identify the
-right database entity, and saves only explicitly confirmed changes.
-
-```mermaid
-flowchart TD
-    B[Browser: editable draft] --> U[Uvicorn: receives HTTP]
-    U --> M[api_http: local request checks and size limit]
-    M --> F[FastAPI routes in web_app.py]
-    F --> V[api_models: validate request fields]
-    V --> H[handler.py: dispatch application operation]
-    H --> E[web_review: extraction subprocess or comparison query]
-    E --> P[run_pipeline: checks, CampusAI, exact ID resolution]
-    H --> N[similar_names: fuzzy candidates]
-    H --> S[rdf_service: graph operations]
-    S --> D[rdf_store and rdf_models: plan, validate, save, verify]
-    S --> R[qlever_runtime: Docker, snapshots, index rebuild]
-    D --> R
-    R --> Q[QLever: live RDF graph]
+```text
+OCR (optional) → extract facts → match names → review → save → export
 ```
 
-An HTTP request is a message from the browser. An endpoint is the URL and method
-that receives it. A JSON request body carries the input fields. The endpoint
-returns JSON that the frontend displays. GET reads information; this application
-also uses POST for some reads with structured inputs, so POST alone does not
-mean that RDF is being changed.
+The browser starts each API request. Backend functions call Python functions
+directly; they do not make HTTP calls back into their own FastAPI server.
 
-A QID identifies an entity, such as a keyboard or manufacturer. A PID identifies
-a property: P1 is keys, P2 is width. RDF represents facts as subject/predicate/value
-triples. SPARQL is the language used to query or update those triples. An index
-is QLever's optimized representation of RDF for answering queries.
-
-## 2. Which file owns which responsibility?
+## 1. Files and libraries
 
 | File | Responsibility |
 | --- | --- |
-| `web_app.py` | Creates FastAPI, names routes, serves allowed frontend files, and starts Uvicorn. Its short adapter functions call the central handler. |
-| `api_models.py` | Describes HTTP inputs, field lengths and ID syntax. Strict boolean fields prevent text such as `"true"` from acting as approval. |
-| `api_http.py` | Checks hosts, origins, tokens and body size; converts expected exceptions to browser-readable errors. |
-| `handler.py` | Coordinates the pipeline, read-only review actions and graph actions. Also provides the CLI. |
-| `functions/web_review.py` | Runs extraction in a child process and queries stored direct values for comparison. |
-| `functions/ocr.py` | Converts PDF pages to images, transcribes each image and joins numbered text; shared by CLI and `/ocr`. |
-| `functions/extract_input.py` | Builds the extraction prompt and calls CampusAI using the OpenAI-compatible client. |
-| `functions/pydantic_models.py` | Defines extracted keyboards and quantity/entity/text claims, plus fixed property mappings. |
-| `functions/resolve_local.py` | Looks up exact labels/aliases and attaches local IDs without replacing source facts. |
-| `functions/resolved_models.py` | Defines the grouped output: keyboards, properties, claims, IDs, candidates and warnings. |
-| `functions/similar_names.py` | Loads keyboard names/aliases, caches them briefly and ranks spelling matches. |
-| `functions/rdf_service.py` | Connects graph operations to the store/runtime; owns background rebuild progress. |
-| `functions/rdf_models.py` | Validates reviewed writes against property types, allowed units and entity rules. |
-| `functions/rdf_store.py` | Reads statements, plans exact changes, commits approved previews and verifies results. |
-| `functions/qlever_runtime.py` | Runs Docker commands, communicates with QLever and manages persistent index generations. |
-| `functions/qlever_ui.py` | Starts the optional separate SPARQL query editor. |
-| `functions/qlever_checks.py` | Checks query execution and the intended dataset before extraction. |
-| `functions/entity_catalog.py` | Chooses readable display names; it no longer exports an entity JSON catalog. |
-| `functions/progress.py`, `display_results.py` | Terminal progress and CLI output. |
-| `local_rdf.py` | Shared repository paths and the QLever endpoint. |
+| `web_server.py` | FastAPI routes, uploads, frontend files, Uvicorn startup |
+| `functions/ocr.py` | Load PDF/images, transcribe each page, join numbered text |
+| `functions/extract_input.py` | Extraction prompt and structured CampusAI request |
+| `functions/pydantic_models.py` | Source fact schemas and property mapping |
+| `functions/resolve_local.py` | Exact label/alias lookup and grouped ID resolution |
+| `functions/resolved_models.py` | Matching result schemas, candidates and warnings |
+| `functions/similar_names.py` | Levenshtein distance, name cache and suggestions |
+| `functions/rdf_models.py` | Save schemas, units and RDF datatype validation |
+| `functions/rdf_store.py` | Read records, build changes, allocate IDs, save and verify |
+| `functions/rdf_service.py` | Graph status and export background job |
+| `functions/qlever_runtime.py` | QLever HTTP/Docker calls, locking, index switching/recovery |
+| `functions/config.py` | Project/RDF/runtime paths and QLever endpoint |
+| `functions/api_models.py` | Small HTTP request/error schemas |
+| `functions/api_http.py` | Local access, body limits and readable HTTP errors |
+| `functions/setup_graph.py` | Explicit graph setup/recovery command |
+| `functions/qlever_ui.py` | Optional Docker query editor |
 
-`create_app()` builds routes and a CSRF token without starting Docker or making
-an LLM request. `main()` preserves `python web_app.py --port 8000`. `app` is the
-module-level ASGI application that Uvicorn can import. ASGI is the interface
-between the HTTP server and the Python web application.
+`property_list.json` is the property catalog. `keyboards-index/keyboards.nt` is
+the exported RDF source. `.anywikia/` contains the live index and recovery data.
 
-## 3. Libraries and services
-
-| Technology | Why it is present |
+| Library/tool | Purpose |
 | --- | --- |
-| Python | Backend application language; Python 3.13 is the documented target. |
-| FastAPI | Matches routes, validates request models and generates OpenAPI documentation. |
-| Uvicorn | Listens on localhost and runs the FastAPI ASGI app. |
-| Starlette / AnyIO | Web responses, middleware support, test client and concurrency support underneath FastAPI. |
-| Pydantic | Validates extraction data and reviewed-write inputs. Structural validity does not establish factual truth. |
-| OpenAI Python SDK | Talks to the configured CampusAI compatible endpoint; this is not necessarily an OpenAI-hosted model. |
-| HTTPX | Sends SPARQL HTTP requests; also supports HTTP testing. |
-| RDFLib | Represents graphs and RDF terms, constructs changes and checks graph equivalence. Offline tests execute SPARQL with RDFLib. |
-| python-dotenv | Loads CampusAI settings from the private `.env` file. |
-| Docker and QLever | Run the persistent graph server and build query indexes. Python calls the Docker CLI. |
-| qlever Python package | Included CLI/tooling dependency for the QLever workflow; managed lifecycle code itself uses Docker commands. |
-| requests | HTTP dependency retained for QLever tooling; the application query-UI helper uses HTTPX. |
-| PyYAML | Reads/writes configuration for the managed query UI; installed through QLever's dependencies. |
-| Standard library | `subprocess` isolates extraction and runs commands; `threading` manages progress/jobs; `secrets` creates tokens; `pathlib` handles files. |
-| HTML/CSS/plain JavaScript | Browser UI, with no frontend build step. Node runs JavaScript tests. Playwright is optional for the browser smoke test. |
+| FastAPI / Uvicorn | Route requests, generate `/docs`, serve localhost:8000 |
+| Pydantic | Validate JSON and describe structured extraction |
+| OpenAI Python SDK | Call CampusAI's compatible Chat Completions API |
+| python-dotenv | Load `.env` model/key settings |
+| pdf2image / Poppler | Convert PDF pages to images |
+| Pillow | Open images and encode PNG bytes |
+| python-multipart | Parse uploaded files |
+| HTTPX | Send QLever queries/updates and configure SDK timeouts |
+| RDFLib | Represent/serialize RDF triples and compare graphs |
+| Docker / QLever | Run the graph server and index builder |
+| PyYAML | Configure the optional QLever query UI |
 
-`requirements.txt` lists direct dependencies and allowed ranges. The lock file
-pins the full resolved dependency set, including indirect packages. The FastAPI
-migration preserves the existing package pins and adds its required packages.
+Python's standard library supplies JSON, temporary files, base64, Decimal,
+UUIDs, locks and the export thread. There is no vector database, ORM or task queue.
+Direct dependencies are in `requirements.txt`; retained versions are pinned in
+`requirements.lock.txt`.
 
-Official references: [FastAPI](https://fastapi.tiangolo.com/),
-[Uvicorn](https://www.uvicorn.org/), [Pydantic](https://docs.pydantic.dev/),
-[HTTPX](https://www.python-httpx.org/), [RDFLib](https://rdflib.readthedocs.io/).
+## 2. OCR: file to text
 
-## 4. HTTP call reference
+`POST /ocr` temporarily saves the upload and calls `transcribe_document`.
+The essential loop is:
 
-All paths below are relative to `http://localhost:8000`. POST bodies use
-`Content-Type: application/json`, except `/ocr`, which uses multipart form data. Every `/api/graph/*` POST and `/ocr` also needs
-`X-Anywikia-CSRF`, copied from the `csrf` field in GET `/api/graph/status`.
-This token is a local browser-request protection, not user authentication.
+```python
+pages = convert_from_path(path)  # PDF: one Pillow image per page
+for page_number, image in enumerate(pages, start=1):
+    text = transcribe_image(client, model, image)
+    results.append(f"Page {page_number}\n\n{text}")
+return "\n\n".join(results)
+```
 
-| Method and path | Input | Calls / purpose | Output and side effects |
-| --- | --- | --- | --- |
-| GET `/` | None | `home()` | Serves `frontend/index.html`. |
-| GET `/app.js`, `/comparison.js`, `/review-plan.js`, `/rdf-review.js`, `/style.css` | None | Explicit asset routes | Serves only these allowed files. |
-| GET `/api/graph/status` | None | `graph_action("status")` → `rdf_service.status()` | `ready`, `message`, `endpoint`, `properties`, `rebuild`, `csrf`. Does not start QLever. |
-| POST `/ocr` | Multipart field `file`: PDF, PNG, JPEG or WebP, up to 20 MB | `ocr_endpoint()` → `transcribe_document()` | `text`: complete numbered transcription. Calls CampusAI once per page; removes temporary upload. No RDF writes. |
-| POST `/api/extract` | `text`, 1–20,000 characters, not whitespace-only | `extract()` → `review_action("extract")`; then `add_name_suggestions()` | Grouped entities and warnings, optionally `name_suggestions` or `suggestion_error`. Calls CampusAI; no RDF writes. |
-| GET `/api/entities/{qid}` | QID in URL | `inspect_entity()` → `review_action("inspect")` | `id` and raw SPARQL property bindings for comparison. Read-only. |
-| POST `/api/graph/inspect` | `entity_id` | `graph_action("inspect")` → `store.inspect()` | `id`, `name`, `statements`, including statement identities and replaceability. Targeted RDF query. |
-| POST `/api/graph/search` | `text`, 1–250 characters | `graph_action("search")` → `store.search()` | `matches` with QIDs and names, up to 30. This is label/alias/QID search for entity-valued fields, not fuzzy keyboard suggestion. Currently reads a full snapshot. |
-| POST `/api/graph/preview` | Reviewed write, described below | `preview_change()` → `store.preview()` → `build_change()` | `preview_id`, `entity_id`, `summary`, `new_entity`, `expires_in_seconds`. Saves a plan on disk, not live RDF. |
-| POST `/api/graph/confirm` | `preview_id` and `confirmed: true` | `confirm_change()` → `store.commit()` | Operation/entity IDs, status and verification information. Applies or checks the original RDF operation. Invalidates fuzzy-name cache. |
-| POST `/api/graph/verify` | `entity_id`; optional `property_id` (null/empty means all supported properties) | `verify_graph()` → `store.verify_query()` | Generated SPARQL `query` and SPARQL `results`. Read-only. |
-| POST `/api/graph/rebuild` | `confirmed: true` | `rebuild_graph()` → background `runtime.rebuild()` | Current job status/message. Poll status to learn completion/failure; the initial response does not mean rebuild completed. |
+An image input becomes a one-element list. `transcribe_image` encodes PNG bytes
+as base64, places them in an `image_url` message and calls
+`client.chat.completions.create`. Its response is plain transcription text.
+The long constant in `ocr.py` is the transcription prompt, not control flow;
+it instructs the model to preserve wording, tables, values and units.
 
-The command-line `setup` and `query-ui` handler actions remain CLI operations;
-they are not new public HTTP endpoints.
+The terminal logs each page's start and successful completion. Numbering restarts
+at 1 per input. The browser puts the result in the source box and calls `/extract`.
+Typed text skips OCR.
 
-### Preview request example
+## 3. Extraction: text to structured facts
 
-This is an illustrative existing-entity edit. Q123 must actually exist and its
-reviewed name must agree with the graph. A real replacement uses the statement
-URI returned by `/api/graph/inspect`, not an invented identifier.
+`POST /extract` calls `extract_entities(text)`. It supplies a system prompt,
+the source text and the Pydantic `Extraction` schema:
+
+```python
+response = client.chat.completions.parse(
+    model=model, messages=messages,
+    response_format=Extraction, max_tokens=max_tokens,
+)
+```
+
+The parsed model becomes JSON through `model_dump(mode="json")`. OCR's `create`
+returns text; extraction's `parse` returns structured, validated data.
+
+Source: **“The Yamaha P-150 is 1385 mm wide.”** The relevant extracted record is:
 
 ```json
-{
-  "mode": "existing",
-  "confirmed": true,
-  "target_id": "Q123",
-  "name": "Yamaha P-150",
-  "source": "The Yamaha P-150 has a width of 1385 mm.",
-  "aliases": [],
-  "claims": [{
-    "property_id": "P2",
-    "value": "1385",
-    "unit": "mm",
-    "action": "add",
-    "evidence": "The Yamaha P-150 has a width of 1385 mm."
-  }]
-}
+{"name":"Yamaha P-150","width":[{
+  "value":"1385","unit":"mm","evidence":"The Yamaha P-150 is 1385 mm wide."
+}]}
 ```
 
-- `mode` is `existing` or `new`. A new entity uses a null/omitted `target_id`.
-- `confirmed` means the person has confirmed the identity/new-entity choice.
-- `claims` contains 1–100 selected edits. `value` is a string, even for numbers.
-- `action` is `add` or `replace`; replace requires the exact `statement` URI.
-- Entity-valued edits use `value_id` and `value_confirmed`, or an explicitly
-  selected `create_value_entity` with a name. The RDF service checks these rules.
-- `manual` identifies a manually entered/edited claim. `evidence` and `source`
-  become reference metadata; they do not automatically prove the claim.
-- The schema at `/docs` lists every field, default and length restriction.
+The complete response wraps this in `entities` and includes empty lists for
+unmentioned properties. Lists preserve repeated/conflicting claims. Quantities
+use `Decimal` internally and strings in JSON, preserving decimal precision.
+Entity-valued facts retain names such as “Yamaha”; they do not yet have QIDs.
+The extraction prompt instructs the LLM to return explicit polyphony counts such
+as `six-voice` as value `6` and unit `voice`. There is no local conversion
+fallback: an unconverted compound in the numeric value fails schema validation.
 
-After reviewing the returned summary, the browser sends a second request:
+Extraction never queries QLever. Supporting evidence is selected by the model
+and still needs human review.
 
-```json
-{"preview_id": "<the exact returned preview_id>", "confirmed": true}
+## 4. Exact matching and stored details
+
+`POST /match` calls `resolve_extraction`. It loops over keyboards, then properties
+and claims. `search_local(name)` sends a case-insensitive exact label/alias query:
+
+```sparql
+?entity (rdfs:label|skos:altLabel) ?label .
+FILTER(LCASE(STR(?label)) = LCASE("Yamaha P-150"))
 ```
 
-That second request goes to `/api/graph/confirm`. A preview ID is 32 hexadecimal
-characters. Do not generate a new ID to retry an uncertain save.
+The real query restricts the local QID namespace and English, Danish or untagged
+labels. RDFLib serializes the input as a literal so quotes cannot become SPARQL.
 
-## 5. Walk through extraction and matching
+- One exact candidate: attach its ID.
+- Multiple candidates: preserve them and report ambiguity.
+- No match: leave the ID empty and try fuzzy keyboard suggestions.
+- Query failure: preserve extracted facts and report a warning.
 
-1. The Extract button in `frontend/app.js` sends the text to `/api/extract`.
-2. `LocalRequestMiddleware` checks the request before JSON parsing. Pydantic then
-   validates `ExtractionRequest`, and FastAPI calls `extract_endpoint()`.
-3. The endpoint calls the read-only adapter. `web_review.extract()` starts a
-   child Python process with the same interpreter, sends text on stdin, captures
-   JSON on stdout and leaves progress on stderr. It enforces a 300-second timeout.
-4. The child calls `handler.run_pipeline()`: `check_server()`, `check_dataset()`,
-   `extract_entities()`, Pydantic validation, then `resolve_extraction()`.
-5. CampusAI produces grouped facts. Width is a decimal amount plus source unit;
-   manufacturer is a name. Missing properties remain empty lists. Conflicting
-   claims remain separate. The application supplies PIDs, not the model.
-6. `search_local()` searches exact labels and aliases. One match supplies an ID;
-   zero/multiple matches remain unresolved with warnings. A lookup failure after
-   preflight preserves the extracted fact rather than deleting it.
-7. Back in the website process, `add_name_suggestions()` considers only keyboards
-   with no exact local match. Exact ambiguity and query failures do not trigger it.
-8. `load_names()` queries keyboard labels/aliases, not the whole RDF graph.
-   `cached_names()` holds them for five minutes, refreshed lazily. `suggest_names()`
-   normalizes case/whitespace and ranks Levenshtein spelling distance below three.
-   It returns up to three distinct QIDs, using each entity's best matching alias.
-9. The browser keeps `original` and a separate `structuredClone` called `draft`.
-   Editing that draft changes browser memory only. Suggestions never authorize a save.
+`PROPERTY_FIELDS` maps `width` to `P2`; `property_definitions()` loads the
+property datatypes from `property_list.json`. Resolution reads this catalog
+directly, without a separate mapping consistency validator. Saving still checks
+the live graph property schema and validates submitted values.
+Only entity-valued facts need another name lookup. A request-local dictionary
+avoids looking up the same name repeatedly.
 
-## 6. Walk through review, replacement and new entities
+Matching attaches IDs without changing source values. If the source says 1385 mm
+but the graph says 1400 mm, both remain available for review.
 
-`app.js` handles identity confirmation and rendering. `comparison.js` compares
-source claims with stored values. Comparisons require a confirmed identity and
-do not convert units. `review-plan.js` chooses add/replace and groups conflicting
-extracted alternatives for an explicit choice.
+`GET /entities/{qid}` calls `RDFStore.inspect` separately. A targeted query follows
+the keyboard, its statements, quantity/reference metadata and linked offers.
+`records` produces readable rows with values, units, statement IDs and versions.
+The frontend uses this one response for comparison, replacement and read-back.
 
-`rdf-review.js` collects selected edits using `writePayload()`. For existing
-entities it reads current statements first. One replaceable stored statement can
-be selected automatically; multiple statements require a choice or an explicit
-add. The backend checks the selected statement belongs to the right entity/property.
+## 5. Levenshtein distance
 
-`RDFStore.preview()` locks writers, reads a graph snapshot and validates the
-request. `build_change()` copies the graph and constructs the proposed update.
-`value_terms()` checks property definitions, numbers, units and references.
-`next_ids()` proposes unused QIDs from graph contents for new entities, including
-explicitly created value entities and price offers. No new entity is live yet.
+`distance(a, b)` counts the minimum character insertions, deletions and
+substitutions needed to turn one name into another. Every edit costs 1.
+`yamaha p-150` and `yamaha p-151` have distance 1: replace the final character.
+They may still be different models, so similarity is not identity.
 
-`add_statement()` builds direct values and full statements with quantity metadata,
-source/evidence references and operation IDs. Prices live on offers linked to
-keyboards through P24; P25 stores the offer price. The store calculates exact
-added/deleted triples and saves a preview with its graph revision and timestamp.
+At each character pair the code chooses the cheapest operation:
 
-After the second confirmation, `commit()` checks the stored plan, operation marker,
-15-minute expiry and current graph revision under the writer lock. It sends
-SPARQL DELETE/INSERT through `runtime.update()` and reads back the graph. A repeated
-confirmation checks the operation marker instead of duplicating the write.
-Results distinguish verified writes, recorded writes with verification differences,
-and uncertain outcomes. The UI retains the original pending save for safe retries.
-
-## 7. Exporting RDF and switching indexes
-
-Confirmed saves update the live graph and persistent update log immediately.
-They do not rewrite `keyboards-index/keyboards.nt` on every edit.
-
-`rebuild_graph()` starts one background thread and records progress. Its call to
-`QLeverRuntime.rebuild()` locks writes, exports a snapshot, builds a staged index,
-starts a temporary QLever server and checks graph equivalence. It preserves the
-previous generation/source, switches the main server, verifies again, then
-publishes the source file and active-generation pointer. Failures trigger rollback;
-setup can recover an interrupted switch. Queries can pause briefly during switching.
-
-| State | Owner | Durable? |
-| --- | --- | --- |
-| Original extraction and draft | Browser memory | No; export review JSON to keep a copy. Import is not implemented. |
-| Name suggestion cache | Website process | No; can be regenerated. |
-| Previews, operation records, runtime configuration | `.anywikia/` | Yes; private and ignored by Git. |
-| Live saved RDF | QLever index plus persistent update log | Yes; retain runtime storage. |
-| Exported RDF | `keyboards-index/keyboards.nt` | Updated on successful export/rebuild; suitable for requested Git commits. |
-
-No automatic Git commit/push occurs. QLever switching is a switch of indexes
-built from RDF, not a browser draft becoming a database file directly.
-
-## 8. Concurrency, errors and local access
-
-Routes that call blocking Python code use ordinary `def`; FastAPI runs them in a
-thread pool. Middleware uses `async def` to receive HTTP body messages. The
-extraction child and rebuild thread keep their existing lifecycles. FastAPI does
-not make LLM inference or index construction faster.
-
-Use one Uvicorn worker: the CSRF token, rebuild job state and name cache are
-process-local. Existing writer locks still guard graph changes across threads and
-processes, but they do not make the other state suitable for multiple web workers.
-Do not enable reload during saves/rebuilds. Keep graph startup explicit rather than
-starting Docker whenever an app is imported or an HTTP worker restarts.
-
-Requests must address localhost/127.0.0.1 on the actual serving port. POST origins,
-when supplied, must match. Graph POSTs require the current token. Body bytes are
-counted up to 500,000 for JSON requests, including chunked requests, before parsing.
-The `/ocr` multipart limit is 20 MB plus 64 KiB overhead. Static
-routes expose an allowlist, not the repository directory. Responses carry no-store
-and nosniff headers. This remains a local, single-user app, not an authenticated
-public service. CORS is not enabled and the launcher ignores proxy headers.
-
-| HTTP status | Meaning |
-| --- | --- |
-| 400 | Invalid JSON, body size, request field, ID, unit, or domain operation. |
-| 403 | Host/origin/token rejected. Reload after a server restart to obtain a fresh token. |
-| 404 / 405 | Unknown path / unsupported HTTP method. |
-| 502 | Backend HTTP request failed, such as an unreachable QLever endpoint. |
-| 503 | Runtime unavailable or a save outcome needs checking. Read the message. |
-| 504 | Extraction exceeded the five-minute subprocess timeout. |
-
-Expected failures return `{"error": "readable message"}`. Request-validation
-messages include field names without echoing the source payload. Unexpected
-programming errors are server errors and require terminal logs; they are not
-reported as successful saves.
-
-## 9. Exploring and testing the API
-
-With the app running, visit `/docs` for the generated interface or `/openapi.json`
-for its machine-readable schema. In `/docs`, first execute GET graph status, copy
-`csrf`, and paste it into **Authorize**. Graph actions still require their separate
-`confirmed` fields. Executing a confirm/rebuild here has the same real effects as
-using the website. Swagger's interface assets are normally fetched from a CDN;
-the application frontend and raw OpenAPI JSON are local.
-
-Read the code in this order: `handler.run_pipeline`, extraction/resolution modules,
-`web_app.create_app`, frontend draft handlers, `RDFStore.preview/commit`, then
-`QLeverRuntime.rebuild`. Tests are optional examples, not extra pipeline stages.
-
-`test_graph_http.py` uses FastAPI TestClient to check real routing, request models,
-middleware and errors without live services. Other Python tests cover extraction,
-RDF construction and mocked lifecycle operations. The disposable browser fixture
-uses real FastAPI/Uvicorn with in-memory RDF and fake extraction. These checks do
-not establish live CampusAI output quality or Docker/QLever rebuild compatibility.
-See [how-to-run.md](how-to-run.md) for test commands and [limitations.md](limitations.md)
-for the remaining operational limits.
-
-
-## File input: the OCR endpoint
-
-The input flow is deliberately two simple API calls:
-
-```text
-Typed text --------------------------------> POST /api/extract
-PDF/image -> POST /ocr -> {text} -----------> POST /api/extract
-                                              |
-                                     matching and review draft
+```python
+current.append(min(
+    current[-1] + 1,                         # insert
+    previous[j] + 1,                         # delete
+    previous[j - 1] + (char_a != char_b),     # match or substitute
+))
 ```
 
-`web_app.ocr_endpoint(file: UploadFile)` accepts one multipart upload. FastAPI
-uses `python-multipart` to parse that request. The endpoint checks its extension
-and size, copies it to a temporary file with a fixed name, and calls the existing
-`transcribe_document(path)`. A temporary directory is used only to bridge the
-upload to this file-path function; the OCR implementation itself stays simple.
-The directory is removed whether transcription succeeds or raises an error.
+`previous` is the preceding distance-table row; `current` is the row being built.
+The last cell is the answer. Time is O(len(a) × len(b)); working memory is O(len(b)).
 
-For PDFs, `pdf2image.convert_from_path` produces Pillow images. For an image input,
-Pillow opens one image. The same page loop sends each image to CampusAI, logs
-completion and combines strings with page numbers. Rendering all pages at once
-uses memory proportional to document size. OCR is called in a synchronous FastAPI
-route, which runs in the thread pool; per-page logs are not streamed to the browser.
+`normalize` ignores case/repeated whitespace and retains punctuation.
+`suggest_names` keeps distances below 3, chooses the best alias for each QID,
+and returns at most three distinct QIDs. A length difference of 3 or more allows
+early rejection. Suggestions never confirm an identity automatically.
 
-`frontend/app.js` has one `startExtraction(file = null)` function. File-picker and
-drop events both call it. It uses `FormData` to upload the file without manually
-setting Content-Type (the browser must supply the multipart boundary). It gets
-the current CSRF token from graph status, calls `/ocr`, fills the text box, then
-uses the unchanged JSON `/api/extract` call. Text input skips the OCR step.
+The five-minute lazy cache contains keyboard names/aliases, not the full graph.
+Local saves and exports invalidate it.
 
-`api_http.py` permits multipart only for `/ocr`, requires its CSRF token and
-checks local host/origin as before. Upload bodies allow 20 MB plus 64 KiB for
-multipart overhead; the endpoint checks that the actual file is no more than
-20 MB. Other POSTs retain the 500,000-byte JSON limit. Missing Poppler returns 503,
-invalid files 400, CampusAI failures 502 and OCR timeouts 504, all as `{error}`.
+## 6. What the frontend contributes
 
-The frontend retains the entire OCR text if it exceeds the extraction endpoint's
-20,000-character limit. It pauses with an explanation rather than truncating or
-splitting facts automatically. The user can shorten it and submit text normally.
-No matching, review or RDF-save code is duplicated or exposed as extra endpoints
-in this change. Internal helper functions remain ordinary Python calls.
+The browser calls `/extract`, then `/match`, and makes an editable review draft.
+Changing a field does not change RDF. The user confirms a keyboard, selects
+claims, and confirms entity-valued fields through `/entities?query=...`.
+
+`startExtraction` in `app.js` handles text/uploads. `planClaimChange` in
+`review-plan.js` chooses add/replace. `writePayload` in `rdf-review.js` collects
+selected edits. The save handler shows a confirmation dialog, then sends
+`/changes`, including the inspected statement version for replacements.
+RDF construction stays in Python.
+
+## 7. Saving: draft to live RDF
+
+`RDFStore.save` runs this sequence under the graph write lock:
+
+1. Validate the confirmed request and read the current graph.
+2. If this request ID was seen before, load its original operation journal.
+3. Otherwise, call `build_change` to construct a changed graph in memory.
+4. Record the exact added/deleted triples before sending the update.
+5. Send one SPARQL DELETE/INSERT to QLever.
+6. Read back and verify the operation marker and expected triple changes.
+
+`build_change` validates the target name/ID, each property and each value.
+A replacement must identify an editable statement belonging to that target and
+property, with the same version the user inspected. A changed value, unit, rank
+or reference requires review again.
+
+`value_terms` returns validated RDFLib terms. Width requires a compatible length
+unit. A manufacturer requires a confirmed entity ID. Counts must be whole numbers.
+These are data rules, not debugging checks.
+
+`add_statement` writes both a direct triple and full statement metadata.
+Conceptually, a width becomes:
+
+```turtle
+kb:Q1 kbt:P2 "1400"^^xsd:decimal .
+kb:Q1 p:P2 statement:example .
+statement:example ps:P2 "1400"^^xsd:decimal ;
+                  psv:P2 value:example ;
+                  wikibase:rank wikibase:NormalRank .
+value:example wikibase:quantityAmount "1400"^^xsd:decimal ;
+              wikibase:quantityUnit wd:Q174789 .
+```
+
+`kbt:` means `/prop/direct/`, `p:` means `/prop/`, `ps:` means `/prop/statement/`,
+and `psv:` means `/prop/statement/value/` under the keyboard namespace.
+`wd:Q174789` means millimetres. Actual statement/value identifiers are generated.
+Reference nodes also retain source text, evidence and manual/reviewed origin.
+
+A replacement removes the chosen statement's links/triples and its obsolete
+direct value. Other statements remain; shared quantity/reference nodes remain
+intact. Qualified, specially ranked and ambiguous-quantity statements are protected.
+
+For a new entity, `next_ids` scans numeric QIDs and allocates the next unused ID
+while holding the lock. New manufacturer/color entities receive distinct IDs too.
+A price is saved on a linked offer, with P24 identifying its keyboard, rather
+than treated as a universal price for the model.
+
+RDFLib serializes the triples into one update:
+
+```sparql
+DELETE { ...old triples... }
+INSERT { ...new triples... }
+WHERE { }
+```
+
+`verification_report` checks that additions exist and obsolete deletions are gone.
+Equivalent decimal representations such as `100` and `100.0` compare equal.
+
+### Why the request ID remains
+
+A response can disappear after QLever saved an entity. Retrying with a new ID
+could create it twice. A save therefore has a request ID, a small disk journal
+and an RDF operation marker. Retrying the same body/ID verifies that operation
+instead of applying it again. If no marker exists but the graph changed since
+an uncertain attempt, the retry is rejected.
+
+This replaces the old preview/expiry/confirmation system. Journals describe
+confirmed save operations; there is no persisted browser draft or preview endpoint.
+
+## 8. Permanent RDF export and index switching
+
+Live updates survive normal server restart through QLever's persistent update
+log. They do not immediately rewrite `keyboards-index/keyboards.nt`.
+
+`POST /export` starts `export_graph`; its background thread calls
+`QLeverRuntime.rebuild`:
+
+1. Lock writes and read the complete live graph.
+2. Serialize it as N-Triples in a new generation directory.
+3. Run Docker's `qlever-index` to build a fresh index.
+4. Start a temporary server and compare its graph with the exported graph.
+5. Preserve the old source/index and record recovery information.
+6. Switch the main server to the verified generation and verify again.
+7. Replace the repository's `keyboards.nt` and publish `active.json`.
+
+The browser polls `/status`. If switching fails, the runtime restores the
+previous server and RDF source. If interrupted, running
+`python -m functions.setup_graph` recovers the previous generation.
+
+This recovery code is longer because it protects saved data. It is separate
+from extraction and matching. QLever UI queries the same live server; it is not
+an independent RDF store. Git commits/pushes are separate from RDF export.
+
+## 9. Do you need to study tests?
+
+Tests are never imported by the application, so they are not required to follow
+normal control flow. They are useful worked examples:
+
+- `test_ocr.py`: images, PDF page order and completion logs.
+- `test_grouped_resolution.py` / `test_similar_names.py`: exact/fuzzy matching.
+- `test_rdf_writes.py`: RDF construction, selected replacement and safe retries.
+- `test_entity_inspection.py`: related RDF reads and statement protection.
+- `test_graph_http.py`: API calls using a temporary in-memory graph.
+- `test_rebuild.py`: export/recovery with mocked Docker commands.
+
+For an oral explanation, follow one example through sections 2–8.
+[api-reference.md](api-reference.md) gives exact request fields;
+[how-to-run.md](how-to-run.md) gives commands.
+
+### Input and presence-only connection claims
+
+Selecting or dropping a file queues it in the browser. Clicking Extract & match
+starts OCR, then extraction, then matching; the status shows each active stage.
+After successful OCR the selected file is cleared and the transcription stays in
+the source box, so a subsequent extraction retry can use that text.
+
+Connection fields are numeric counts. The prompt asks the model to omit yes/no
+availability claims. `KeyboardExtraction.omit_presence_only_counts` also removes
+yes/no and true/false values from connection claim lists before decimal parsing,
+so these flags do not fail the entire extraction or become invented counts.
+Numeric claims remain. The source text remains available for review. This does
+not restore the removed polyphony number-word converter.
+
+All 31 declared extraction-schema fields now include a source example and
+expected output in their Pydantic descriptions, including the shared evidence,
+value and unit fields. These descriptions are included in the schema sent to
+CampusAI. Connection examples distinguish a stated numeric count from yes/no
+availability; other examples clarify missing units, polyphony number words,
+accessories, identity and prices. They guide the model but do not guarantee
+factual or structural accuracy; schema validation and human review still apply.
+
+Field descriptions explicitly instruct omission when the source lacks the required
+value type: use empty property lists instead of guessed defaults. Do not invent
+names or evidence; a quantity's unit remains null when the source omits it.
+These are extraction instructions, not proof that the model followed the source.

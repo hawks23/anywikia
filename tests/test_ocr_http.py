@@ -8,12 +8,12 @@ from fastapi.testclient import TestClient
 from openai import APITimeoutError
 import httpx
 from pdf2image.exceptions import PDFInfoNotInstalledError
-import web_app
+import web_server
 
 
 class OCRHTTPTests(unittest.TestCase):
     def setUp(self):
-        self.app = web_app.create_app()
+        self.app = web_server.create_app()
         self.client = TestClient(self.app, base_url="http://localhost:8000")
         self.addCleanup(self.client.close)
         self.headers = {"X-Anywikia-CSRF": self.app.state.csrf_token}

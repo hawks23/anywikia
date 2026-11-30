@@ -30,7 +30,7 @@ class CampusAILimitTests(unittest.TestCase):
             client = factory.return_value.__enter__.return_value
             client.chat.completions.parse.side_effect = APITimeoutError(
                 request=httpx.Request('POST', 'http://localhost'))
-            with self.assertRaisesRegex(ValueError, 'No retry was made'):
+            with self.assertRaises(APITimeoutError):
                 extract_input.structured_completion([])
 
     def test_length_failure_explains_incomplete_json(self):

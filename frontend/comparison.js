@@ -25,14 +25,14 @@ function decimalKey(value) {
 }
 function compareClaim(prop, claim, rows) {
   const unitError = unitValidationError(prop, claim);
-  if (unitError) return {status:"uncertain", label:unitError, stored:rows.filter(row => row.property.value.endsWith("/" + prop.property_id))};
-  const stored = rows.filter(row => row.property.value.endsWith("/" + prop.property_id));
+  if (unitError) return {status:"uncertain", label:unitError, stored:rows.filter(row => row.property_id === prop.property_id)};
+  const stored = rows.filter(row => row.property_id === prop.property_id);
   const result = (status, label) => ({status, label, stored});
   if (!stored.length) return result("new", "New value for this property");
   if (prop.property_id === "P25") return result("uncertain", "Price needs review · verify currency and offer context");
   if (prop.value_type === "WikibaseItem") {
     if (!claim.value_id) return result("uncertain", "Needs review · value entity unresolved");
-    return stored.some(row => row.value.value === `https://keyboards.wikibase.cloud/entity/${claim.value_id}`)
+    return stored.some(row => row.value === `https://keyboards.wikibase.cloud/entity/${claim.value_id}`)
       ? result("exists", "Value exists") : result("conflict", "Conflicting value");
   }
   if (prop.value_type === "Quantity") {
@@ -45,13 +45,13 @@ function compareClaim(prop, claim, rows) {
     const expected = counts.includes(prop.property_id) && countUnits.includes(token)
       ? "http://www.wikidata.org/entity/Q199"
       : units[token] ? `http://www.wikidata.org/entity/${units[token]}` : null;
-    const comparable = stored.filter(row => expected && row.unit?.value === expected && decimalKey(row.value.value) !== null);
-    if (comparable.some(row => decimalKey(row.value.value) === incoming)) return result("exists", "Value exists");
+    const comparable = stored.filter(row => expected && row.unit_uri === expected && decimalKey(row.value) !== null);
+    if (comparable.some(row => decimalKey(row.value) === incoming)) return result("exists", "Value exists");
     if (comparable.length === stored.length) return result("conflict", "Conflicting value");
-    const sameNumber = stored.some(row => decimalKey(row.value.value) === incoming);
+    const sameNumber = stored.some(row => decimalKey(row.value) === incoming);
     return result("uncertain", sameNumber ? "Same number · verify units" : "Different number · verify units");
   }
-  return stored.some(row => row.value.value === String(claim.value))
+  return stored.some(row => row.value === String(claim.value))
     ? result("exists", "Value exists") : result("conflict", "Conflicting value");
 }
 if (typeof module !== "undefined") module.exports = {decimalKey, compareClaim, requiresMeasurementUnit, unitValidationError, PRICE_CURRENCIES};
