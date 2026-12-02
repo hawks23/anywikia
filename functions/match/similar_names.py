@@ -11,6 +11,7 @@ from threading import Lock
 from time import monotonic
 
 import httpx
+from rapidfuzz.distance import Levenshtein
 from functions.config import SPARQL_ENDPOINT
 
 BASE = "https://keyboards.wikibase.cloud/entity/"
@@ -26,20 +27,8 @@ def normalize(name):
 
 
 def distance(a, b):
-    """Levenshtein edit distance using one row of working memory."""
-    previous = list(range(len(b) + 1))
-    for i, char_a in enumerate(a, 1):
-        current = [i]
-        for j, char_b in enumerate(b, 1):
-            current.append(
-                min(
-                    current[-1] + 1,
-                    previous[j] + 1,
-                    previous[j - 1] + (char_a != char_b),
-                )
-            )
-        previous = current
-    return previous[-1]
+    """Return the number of character edits using RapidFuzz's Levenshtein distance."""
+    return Levenshtein.distance(a, b)
 
 
 def load_names():
@@ -104,7 +93,7 @@ def suggest_names(name):
     The strict threshold is distance < 3 (0, 1 or 2). Return at most three
     distinct entities, not three aliases of one entity. No automatic linking.
     """
-    query = normalize(name)
+    query = normalize(name) # Removes casing and whitespaces
     if not query:
         return []
     best = {}
