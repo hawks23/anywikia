@@ -7,7 +7,7 @@ import httpx
 from openai import APITimeoutError, LengthFinishReasonError
 from openai.types.chat import ChatCompletion
 
-from functions import extract_input
+from functions.extract import extract_input
 
 
 class CampusAILimitTests(unittest.TestCase):
@@ -21,7 +21,7 @@ class CampusAILimitTests(unittest.TestCase):
             client.chat.completions.parse.return_value = result
             self.assertEqual(extract_input.structured_completion([]), 'parsed')
             self.assertEqual(factory.call_args.kwargs['max_retries'], 0)
-            self.assertEqual(factory.call_args.kwargs['timeout'].connect, 5)
+            self.assertEqual(factory.call_args.kwargs['timeout'], 12)
             self.assertEqual(client.chat.completions.parse.call_args.kwargs['max_tokens'], 256)
 
     def test_timeout_is_actionable(self):
