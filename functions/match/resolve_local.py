@@ -4,13 +4,13 @@ import re
 import httpx
 from rdflib import Literal
 from functions.config import SPARQL_ENDPOINT
-from functions.pydantic_models import (
+from functions.extract.pydantic_models import (
     Extraction,
     PROPERTY_FIELDS,
     QuantityClaim,
     property_definitions,
 )
-from functions.resolved_models import (
+from functions.match.resolved_models import (
     Candidate,
     ResolvedClaim,
     ResolvedProperty,
@@ -21,7 +21,7 @@ from functions.resolved_models import (
 BASE = "https://keyboards.wikibase.cloud/entity/"
 
 
-def search_local(label: str) -> list[dict]:
+def search_matchName(label: str) -> list[dict]:
     """Return exact label/alias candidates, not a guessed best match.
 
     Searches local English, Danish, and untagged labels case-insensitively.
@@ -54,15 +54,11 @@ SELECT DISTINCT ?entity WHERE {{
 
 
 def resolve_extraction(extraction: Extraction) -> ResolvedExtraction:
-    """Resolve the grouped model directly, never passing through flat triples.
+    """Look up local IDs for each keyboard and its entity-valued claims.
 
-    Evidence is carried through for review. Query each keyboard
-    name once, and cache successful name searches within this run. Preserve all
-    repeated/conflicting claims and candidate IDs; ambiguity is not guessed away.
-    Network failures are recorded at the subject or individual value level so a
-    failed value lookup does not discard a known subject QID or mapped PID.
-
-    Fetches the rest of the properties of that entity. If the property value is an entity, it fetches the QID of that as well
+    Keep the extracted values and evidence grouped by keyboard and property.
+    Cache successful name searches during this extraction. Keep the candidate
+    IDs for ambiguous names and attach lookup warnings to the affected records.
     """
     definitions = property_definitions()
     result = ResolvedExtraction()
@@ -71,7 +67,7 @@ def resolve_extraction(extraction: Extraction) -> ResolvedExtraction:
     def lookup(name, context):
         try:
             if name not in cache:
-                cache[name] = [Candidate.model_validate(c) for c in search_local(name)]
+                cache[name] = [Candidate.model_validate(c) for c in search_matchName(name)]
             candidates = cache[name]
         except (httpx.HTTPError, ValueError) as error:
             return None, [], [f"{context}: local lookup failed: {error}"]
