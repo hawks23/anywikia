@@ -1,0 +1,16 @@
+services:
+  api:
+    image: anywikia:local
+    build: .
+    network_mode: host
+    user: "${APP_UID:?set APP_UID}:${APP_GID:?set APP_GID}"
+    group_add:
+      - "${DOCKER_GID:?set DOCKER_GID}"
+    environment:
+      ANYWIKIA_DATA_DIR: "${PROJECT_PATH:?set PROJECT_PATH}"
+    volumes:
+      - ./.env:/app/.env:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      # QLever runs beside the API. Both must see its files at the same path.
+      - ./.anywikia:${PROJECT_PATH}/.anywikia
+      - ./keyboards-index:${PROJECT_PATH}/keyboards-index
