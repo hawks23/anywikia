@@ -33,7 +33,7 @@ class OCRHTTPTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), b"source")
             return "Page 1\n88 keys"
 
-        with patch("functions.ocr.transcribe_document", side_effect=read):
+        with patch("functions.extract.ocr.transcribe_document", side_effect=read):
             for name in ("scan.png", "../../scan.pdf", "photo.JPG"):
                 result = self.upload(name, b"source")
                 self.assertEqual(result.status_code, 200, result.text)
@@ -43,17 +43,17 @@ class OCRHTTPTests(unittest.TestCase):
         )
 
     def test_upload_limit_is_separate_from_json_limit(self):
-        with patch("functions.ocr.transcribe_document", return_value="text") as ocr:
+        with patch("functions.extract.ocr.transcribe_document", return_value="text") as ocr:
             self.assertEqual(self.upload(content=b"x" * 600000).status_code, 200)
             ocr.assert_called_once()
-        with patch("functions.ocr.transcribe_document") as ocr:
+        with patch("functions.extract.ocr.transcribe_document") as ocr:
             self.assertEqual(
                 self.upload(content=b"x" * (20 * 1024 * 1024 + 1)).status_code, 400
             )
             ocr.assert_not_called()
 
     def test_invalid_files_and_access_never_call_ocr(self):
-        with patch("functions.ocr.transcribe_document") as ocr:
+        with patch("functions.extract.ocr.transcribe_document") as ocr:
             self.assertEqual(self.upload("bad.txt").status_code, 400)
             self.assertEqual(self.upload(content=b"").status_code, 400)
             self.assertEqual(self.upload(headers={}).status_code, 403)
@@ -85,7 +85,7 @@ class OCRHTTPTests(unittest.TestCase):
                 paths.append(path)
                 raise error
 
-            with patch("functions.ocr.transcribe_document", side_effect=fail):
+            with patch("functions.extract.ocr.transcribe_document", side_effect=fail):
                 response = self.upload()
             self.assertEqual(response.status_code, expected)
             self.assertIn("error", response.json())
