@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import patch
 import httpx
-from functions import similar_names as names
+from functions.match import similar_names as names
 
 
 def row(qid, name):
