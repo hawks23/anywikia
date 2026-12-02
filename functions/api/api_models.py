@@ -1,7 +1,7 @@
 """Small HTTP input models. Domain facts and RDF edits have their own schemas."""
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
-from functions.rdf_models import WriteRequest
+from functions.rdf.rdf_models import WriteRequest
 
 
 class ErrorResponse(BaseModel):
