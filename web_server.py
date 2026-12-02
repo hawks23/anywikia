@@ -1,8 +1,8 @@
 """Anywikia's HTTP entry point: python web_server.py.
 
-Each route calls a named function in functions/. Read backend-guide.md for the
-pipeline and api-reference.md for request/response examples. The server does not
-start Docker automatically; run python -m functions.setup_graph first.
+Each route calls a named function in functions/. Read README.md for the
+pipeline and open /docs for request formats. The server does not
+start Docker automatically; run python -m functions.qlever.setup_graph first.
 """
 
 from pathlib import Path
@@ -15,22 +15,22 @@ from fastapi.responses import FileResponse
 from fastapi.security import APIKeyHeader
 import uvicorn
 
-from functions.api_http import (
+from functions.api.api_http import (
     LocalRequestMiddleware,
     install_error_handlers,
     MAX_UPLOAD_BYTES,
 )
-from functions.api_models import (
+from functions.api.api_models import (
     ChangeRequest,
     ErrorResponse,
     ExtractionRequest,
     ExportRequest,
 )
-from functions.extract_input import extract_entities
-from functions.pydantic_models import Extraction
-from functions.resolve_local import resolve_extraction
-from functions.similar_names import add_name_suggestions, invalidate_name_cache
-from functions import rdf_service
+from functions.extract.extract_input import extract_entities
+from functions.extract.pydantic_models import Extraction
+from functions.match.resolve_local import resolve_extraction
+from functions.match.similar_names import add_name_suggestions, invalidate_name_cache
+from functions.rdf import rdf_service
 
 ROOT = Path(__file__).resolve().parent
 csrf_header = APIKeyHeader(
@@ -49,7 +49,7 @@ def create_app():
         responses={
             "default": {
                 "model": ErrorResponse,
-                "description": "Readable failure; see api-reference.md.",
+                "description": "Application error with a readable message.",
             }
         },
     )
@@ -78,10 +78,10 @@ def create_app():
     def ocr_endpoint(file: UploadFile) -> dict[str, str]:
         """Transcribe one uploaded PDF/image and return {text}; does not write RDF.
 
-        The browser sends this text to /extract next. Keep the OCR function
-        independent of HTTP so the same function still works from the terminal.
+        The browser sends the transcribed text to /extract. The terminal OCR
+        command uses the same transcribe_document function.
         """
-        from functions.ocr import transcribe_document
+        from functions.extract.ocr import transcribe_document
         from openai import OpenAIError, APITimeoutError
         from pdf2image.exceptions import (
             PDFInfoNotInstalledError,
