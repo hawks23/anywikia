@@ -5,7 +5,7 @@ import time
 import httpx
 import yaml
 
-from functions.qlever_runtime import atomic_json
+from functions.qlever.qlever_runtime import atomic_json
 
 
 def start_query_ui(runtime, port=8178):
@@ -102,7 +102,7 @@ def start_query_ui(runtime, port=8178):
 
 
 if __name__ == "__main__":
-    from functions.qlever_runtime import QLeverRuntime
+    from functions.qlever.qlever_runtime import QLeverRuntime
 
     result = start_query_ui(QLeverRuntime(), 8178)
     print(f"QLever UI: {result['url']}")
