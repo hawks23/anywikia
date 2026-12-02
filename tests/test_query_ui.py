@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from functions.qlever_ui import start_query_ui
+from functions.qlever.qlever_ui import start_query_ui
 
 
 class QueryUITests(unittest.TestCase):
@@ -24,7 +24,7 @@ class QueryUITests(unittest.TestCase):
         runtime.docker.side_effect = docker
         return runtime
 
-    @patch('functions.qlever_ui.httpx.get')
+    @patch('functions.qlever.qlever_ui.httpx.get')
     def test_initial_setup_handles_spaces_and_repoints_ui(self, get):
         with tempfile.TemporaryDirectory() as root:
             runtime = self.runtime(root)
@@ -38,7 +38,7 @@ class QueryUITests(unittest.TestCase):
             self.assertNotIn('bash', run)
             runtime.initialize.assert_called_once()
 
-    @patch('functions.qlever_ui.httpx.get')
+    @patch('functions.qlever.qlever_ui.httpx.get')
     def test_existing_services_are_reused(self, get):
         with tempfile.TemporaryDirectory() as root:
             runtime = self.runtime(root)
