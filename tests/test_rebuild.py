@@ -7,8 +7,8 @@ from pathlib import Path
 from rdflib import Graph, Literal, RDFS
 from rdflib.compare import isomorphic
 
-from functions.qlever_runtime import QLeverRuntime, atomic_json
-from functions.rdf_models import KB
+from functions.qlever.qlever_runtime import QLeverRuntime, atomic_json
+from functions.rdf.rdf_models import KB
 from tests.test_rdf_writes import fixture
 
 
