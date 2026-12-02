@@ -1,8 +1,8 @@
 """Managed, persistent QLever runtime and recoverable RDF export/rebuild.
 
-All Docker commands use argument arrays. Index generations and original RDF
-backups are retained; the old 7071 container is never touched. Run setup through
-python -m functions.setup_graph, not by importing this module.
+Docker commands manage the containers owned by this checkout. Saved index
+generations and RDF backups support recovery after an interrupted export.
+Run setup with python -m functions.qlever.setup_graph.
 """
 
 import hashlib
@@ -99,7 +99,7 @@ class QLeverRuntime:
         path = self.root / "config.json"
         if not path.exists():
             raise ValueError(
-                "Working graph is not initialized. Run python -m functions.setup_graph first."
+                "Working graph is not initialized. Run python -m functions.qlever.setup_graph first."
             )
         return json.loads(path.read_text(encoding="utf-8"))
 
@@ -108,7 +108,7 @@ class QLeverRuntime:
         path = self.root / "active.json"
         if not path.exists():
             raise ValueError(
-                "Working index is not initialized. Run python -m functions.setup_graph."
+                "Working index is not initialized. Run python -m functions.qlever.setup_graph."
             )
         data = json.loads(path.read_text(encoding="utf-8"))
         directory = (self.root / data["generation"]).resolve()
@@ -155,13 +155,13 @@ class QLeverRuntime:
         """Reject writes when recovery, ownership or persistent-runtime checks fail."""
         if (self.root / "recovery.json").exists():
             raise ValueError(
-                "An interrupted rebuild needs recovery. Run python -m functions.setup_graph."
+                "An interrupted rebuild needs recovery. Run python -m functions.qlever.setup_graph."
             )
         directory = self.active()
         info = self.inspect(self.name)
         if not info or not info["State"]["Running"]:
             raise ValueError(
-                "Working QLever is stopped. Run python -m functions.setup_graph."
+                "Working QLever is stopped. Run python -m functions.qlever.setup_graph."
             )
         mount = next(
             (m["Source"] for m in info["Mounts"] if m["Destination"] == "/index"), ""
