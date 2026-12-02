@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from PIL import Image
-from functions import ocr
+from functions.extract import ocr
 
 
 class OCRTests(unittest.TestCase):
