@@ -113,6 +113,20 @@ Wait for graph setup to finish before starting the web server. Leave the server 
 
 `uv sync` creates the project's Python 3.12 virtual environment from `pyproject.toml` and `uv.lock`. To import dependencies from the project's `requirements.txt`, run `uv add -r requirements.txt`. This updates the project metadata, lockfile and virtual environment. Docker installs the same locked versions.
 
+## Evaluation and results
+
+| Check | Result |
+|---|---|
+| Automated Python tests | All 105 tests passed in a fresh uv environment. The suite covers extraction schemas, entity matching, HTTP requests, RDF saves and retries, and index recovery. External services are simulated in these tests. |
+| Browser logic tests | All four JavaScript test scripts passed. They exercise source input, claim comparison, review planning and user interactions. |
+| Live CampusAI extraction | Given *“The Yamaha P-150 is 1385 mm wide.”*, the model returned the keyboard name `Yamaha P-150`, width `1385`, unit `mm`, and the input sentence as evidence. |
+| Manual PDF OCR | We tested document transcription using the [Yamaha YDP-V240 OCR test PDF](examples/YDP-V240-ocr-test.pdf). |
+| Manual deployment | We verified that the application runs with Docker on Linux. |
+
+To repeat the PDF check, start the app, select the linked PDF and click **Extract & match**. Compare the OCR text with the brochure, then check whether the extracted claims have the right values, units and supporting text. Checking transcription and extraction separately helps identify where a discrepancy first appears.
+
+The automated tests check program behavior. The passage and brochure provide qualitative examples. We did not measure an overall OCR or extraction accuracy rate.
+
 ## Test locally
 
 From the project folder, run `uv sync --locked` for the Python suite. The four JavaScript checks also require Node.js (`node --version`). These offline tests use fixtures and can run with the app stopped and the VPN disconnected.
@@ -124,3 +138,9 @@ node tests/test_review_plan.cjs
 node tests/test_source_input.cjs
 node tests/test_review_interactions.cjs
 ```
+
+## Use of generative AI
+
+I used OpenAI Codex during development to help organize the Python modules, create the front-end and configure Docker and uv. AI was also used in the backend code which help maintain the working copy of the RDF draft that the user edits. It was used in helping with documentation and evaluation summary.
+
+The application itself uses CampusAI to transcribe document images and extract structured claims from text. Each extracted claim includes supporting text so a reviewer can check it before saving it to the knowledge graph.
