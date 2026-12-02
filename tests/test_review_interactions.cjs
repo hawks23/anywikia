@@ -31,16 +31,23 @@ const nodes={}; const $=id=>nodes[id]??=new Node('div');
 $('verify-property').append(new Node('option'));
 const context={console, $, el:(...args)=>new Node(...args), setTimeout:()=>{}, confirm:()=>true,
   Event:class {constructor(type,options={}){this.type=type;Object.assign(this,options);}},
+  crypto:require('node:crypto'), recordCache:new Map(),
   sourceText:'The Yamaha P-150 has 88 keys.', render:()=>{}, draft:{entities:[]}};
-let inspections=0, previews=0, confirmations=0, previewClaims, failOnce=false, release;
+let inspections=0, confirmations=0, savedClaims, failOnce=false, rejectOnce=false, release;
 context.request=async(url,options)=>{
   if(url.endsWith('/status')) return {ready:true,csrf:'test',properties:[{property_id:'P1',label:'keys'}]};
+  if(url.startsWith('/entities/')) { inspections++; return {statements:[{property_id:'P1',statement:'s1',version:'v1',subject:'kb/Q1',value:'88',replaceable:true}]}; }
   const payload=JSON.parse(options.body);
-  if(url.endsWith('/inspect')) { inspections++; return {statements:[{property_id:'P1',statement:'s1',subject:'kb/Q1',value:'88',replaceable:true}]}; }
-  if(url.endsWith('/preview')) { previews++; previewClaims=payload.claims; return {preview_id:'p1',entity_id:payload.mode==='new'?'Q999':'Q1',summary:[{property:'P1',value:payload.claims[0].value,action:payload.claims[0].action,replaces:payload.claims[0].statement}]}; }
-  if(url.endsWith('/confirm')) { confirmations++; if(failOnce){failOnce=false;throw Error('Update status uncertain');} await new Promise(resolve=>release=resolve); return {entity_id:'Q1',operation_id:'p1',verified:true}; }
+  if(url === '/changes') {
+    confirmations++; savedClaims=payload.claims;
+    if(rejectOnce) { rejectOnce=false; const error=Error('Invalid unit'); error.status=400; throw error; }
+    if(failOnce) { failOnce=false; throw Error('Update status uncertain'); }
+    await new Promise(resolve=>release=resolve);
+    return {entity_id:'Q1',operation_id:'p1',verified:true};
+  }
   throw Error(url);
 };
+context.fetchRecord = qid => context.request(`/entities/${qid}`);
 vm.createContext(context);
 vm.runInContext(fs.readFileSync('frontend/review-plan.js','utf8'),context);
 vm.runInContext(fs.readFileSync('frontend/rdf-review.js','utf8'),context);
@@ -54,8 +61,8 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
   context.attachEntityWriteControls(entity,body,card);
   const apply=card.querySelectorAll('button').find(b=>b.textContent==='Apply changes to QLever');
   const running=apply.onclick(); await tick();
-  assert.equal(previewClaims.length,1,'untouched manufacturer must not be saved');
-  assert.equal(previewClaims[0].action,'replace'); assert.equal(previewClaims[0].statement,'s1');
+  assert.equal(savedClaims.length,1,'untouched manufacturer must not be saved');
+  assert.equal(savedClaims[0].expected_version,'v1'); assert.equal(savedClaims[0].action,'replace'); assert.equal(savedClaims[0].statement,'s1');
   assert.equal(apply.textContent,'Applying…'); assert.equal(apply.disabled,true);
   assert.match(card.querySelector('.save-status').textContent,/verifying/);
   release(); await running;
@@ -65,12 +72,21 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
   card.dispatchEvent({type:'draftchange'});
   await apply.onclick(); assert.equal(apply.textContent,'Check previous update'); assert(entity.pending_save);
   claim.value='92'; // newer edit must not prevent resolving the prior operation
-  const beforeRetry=[inspections,previews];
+  const beforeRetry=inspections;
   const retry=apply.onclick(); await tick(); release(); await retry;
-  assert.deepEqual([inspections,previews],beforeRetry,"retry must retain the original preview and statement IDs");
+  assert.deepEqual(inspections,beforeRetry,"retry must retain the original request and statement IDs");
   assert.equal(claim.value,'92'); assert.equal(claim.include_change,true);
   assert.match(entity.save_message,/newer edits are still unsaved/);
   assert.equal(confirmations,3); assert.equal(entity.pending_save,null);
+  // Validation rejection must allow correction, not trap the draft in retry mode.
+  rejectOnce=true;
+  await apply.onclick();
+  assert.equal(entity.pending_save,null);
+  assert.match(card.querySelector('.save-status').textContent,/Invalid unit/);
+  claim.value='93';
+  const corrected=apply.onclick(); await tick(); release(); await corrected;
+  assert.equal(savedClaims[0].value,'93');
+  assert.equal(entity.pending_save,null);
   // New records always add and include unedited extracted values.
   const newEntity={name:'New keyboard',confirmed:true,demo_added:true,properties:{keys:{property_id:'P1',label:'keys',claims:[{value:'61'}]}}};
   const payload=context.writePayload(newEntity,{statements:[]});
@@ -78,8 +94,8 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
   // Actual confirmation handler must expose progress and restore controls on failure.
   const appSource=fs.readFileSync('frontend/app.js','utf8');
   vm.runInContext(appSource.slice(appSource.indexOf('function recordPanel('),appSource.indexOf('// Compact mode')),context);
-  let resolveMatch; const originalRequest=context.graphRequest;
-  context.graphRequest=()=>new Promise(resolve=>resolveMatch=resolve);
+  let resolveMatch; const originalRequest=context.fetchRecord;
+  context.fetchRecord=()=>new Promise(resolve=>resolveMatch=resolve);
   const matchEntity={}; let matched=false;
   const matchCard=new Node('details','','entity-card'); const editor=new Node('input'); matchCard.append(editor);
   const panel=context.recordPanel({id:'Q1'},matchEntity,()=>{matched=true;}); matchCard.append(panel);
@@ -89,13 +105,13 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
   assert.equal(matchCard.attributes['aria-busy'],'true');
   resolveMatch({name:'Keyboard'}); await pendingMatch;
   assert.equal(matched,true); assert.equal(editor.disabled,false); assert.equal(matchEntity.confirming_match,false);
-  context.graphRequest=async()=>{throw Error('offline');};
+  context.fetchRecord=async()=>{throw Error('offline');};
   await button.onclick(); assert.equal(button.disabled,false); assert.equal(button.textContent,'Confirm this match');
-  context.graphRequest=async()=>({name:'Korg SV-2 88'});
+  context.fetchRecord=async()=>({name:'Korg SV-2 88'});
   const namedPanel=context.recordPanel({id:'Q34'}, {}, ()=>{});
   await tick();
   assert.equal(namedPanel.querySelector('strong').textContent,'Korg SV-2 88 (Q34)');
-  context.graphRequest=originalRequest;
+  context.fetchRecord=originalRequest;
   // Exercise the real render and confirmation handlers with compact-mode cards.
   context.window = {scrollY:450, scrollX:0, scrollTo({top}) {this.scrollY=top;}};
   context.recordCache = new Map();
@@ -107,7 +123,7 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
   };
   vm.runInContext(fs.readFileSync('frontend/comparison.js','utf8'), context);
   vm.runInContext(appSource.slice(appSource.indexOf('// Compact mode'), appSource.indexOf('$("density").onclick')), context);
-  context.graphRequest = async () => ({name:'Confirmed name', statements:[]});
+  context.fetchRecord = async () => ({name:'Confirmed name', statements:[]});
   context.draft = {entities:Array.from({length:4}, (_, i) => ({
     name:`Keyboard ${i}`, subject_id:`Q${i+1}`, subject_candidates:[{id:`Q${i+1}`}], warnings:[],
     properties:{url:{property_id:'P5', label:'URL', value_type:'Url', claims:[{

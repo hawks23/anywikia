@@ -1,4 +1,4 @@
-"""Offline checks for the typed extraction schema and compatibility conversion."""
+"""Offline checks for the typed extraction schema."""
 import json
 import sys
 import unittest
@@ -10,56 +10,64 @@ if __package__ in (None, ""):
 
 from pydantic import ValidationError
 from openai.lib._pydantic import to_strict_json_schema
-from functions.pydantic_models import (
+from functions.extract.pydantic_models import (
     Extraction, KeyboardExtraction, QuantityClaim, EntityClaim, TextClaim,
-    PROPERTY_FIELDS, to_claims,
+    PROPERTY_FIELDS,
 )
 
 
 class ModelTests(unittest.TestCase):
-    def test_polyphony_compounds_from_llm_json(self):
+    def test_polyphony_numeric_output_from_llm_json(self):
         for value, number, unit in [("six-voice", "6", "voice"), ("16-note", "16", "note"), ("sixty-four voices", "64", "voices")]:
             with self.subTest(value=value):
-                raw = {"entities": [{"name": "Keyboard", "polyphony": [{"value": value, "unit": None, "evidence": value}]}]}
+                raw = {"entities": [{"name": "Keyboard", "polyphony": [{"value": number, "unit": unit, "evidence": value}]}]}
                 result = Extraction.model_validate_json(json.dumps(raw))
                 claim = result.entities[0].polyphony[0]
                 self.assertEqual(claim.value, Decimal(number))
                 self.assertEqual(claim.unit, unit)
                 self.assertEqual(claim.evidence, value)
-                self.assertEqual(raw["entities"][0]["polyphony"][0]["value"], value)
+                self.assertEqual(raw["entities"][0]["polyphony"][0]["value"], number)
 
-    def test_polyphony_ambiguous_or_conflicting_compounds_rejected(self):
-        for value, unit in [("six or eight voices", None), ("up to 16 notes", None), ("six-voice", "kg"), ("many voices", None)]:
+    def test_polyphony_nonnumeric_output_rejected(self):
+        for value, unit in [("six-voice", None), ("16-note", None), ("sixty-four voices", None), ("six or eight voices", None), ("up to 16 notes", None), ("six-voice", "kg"), ("many voices", None)]:
             with self.subTest(value=value, unit=unit), self.assertRaises(ValidationError):
                 KeyboardExtraction(name="Keyboard", polyphony=[{"value": value, "unit": unit, "evidence": value}])
         with self.assertRaises(ValidationError):
             QuantityClaim(value="six-voice", unit=None, evidence="six-voice")
 
+    def test_presence_flags_do_not_become_connection_counts(self):
+        for field in ("midi_in", "midi_out", "midi_through", "headphone_outputs",
+                      "audio_inputs", "audio_outputs", "microphone_inputs", "usb_type_b"):
+            with self.subTest(field=field):
+                claims = [{"value": value, "unit": None, "evidence": "source"}
+                          for value in ("yes", " NO ", True, False, "2")]
+                entity = KeyboardExtraction(name="Keyboard", **{field: claims})
+                self.assertEqual([c.value for c in getattr(entity, field)], [Decimal("2")])
+                self.assertEqual(len(claims), 5)
+
     def test_decimal_precision_and_unit(self):
         claim = QuantityClaim(value="1385.00100", unit="mm", evidence="width 1385.00100 mm")
         self.assertIsInstance(claim.value, Decimal)
-        result = to_claims(Extraction(entities=[KeyboardExtraction(name="P-150", width=[claim])]), claim.evidence)
-        self.assertEqual(result['items'][0]['value'], '1385.00100')
-        self.assertEqual(result['items'][0]['unit'], 'mm')
-        self.assertEqual(result['items'][0]['property_id'], 'P2')
+        result = claim.model_dump(mode='json')
+        self.assertEqual(result['value'], '1385.00100')
+        self.assertEqual(result['unit'], 'mm')
 
     def test_multiple_conflicting_claims_survive(self):
         source = 'It weighs 10 kg. Another note says 11 kg.'
         claims = [QuantityClaim(value='10', unit='kg', evidence='It weighs 10 kg.'),
                   QuantityClaim(value='11', unit='kg', evidence='Another note says 11 kg.')]
-        result = to_claims(Extraction(entities=[KeyboardExtraction(name='Keyboard', weight=claims)]), source)
-        self.assertEqual([r['value'] for r in result['items']], ['10', '11'])
+        result = KeyboardExtraction(name='Keyboard', weight=claims).model_dump(mode='json')
+        self.assertEqual([r['value'] for r in result['weight']], ['10', '11'])
 
     def test_absent_properties_and_units_are_not_invented(self):
         entity = KeyboardExtraction(name='Keyboard')
-        self.assertEqual(to_claims(Extraction(entities=[entity]), 'Keyboard'), {'items': []})
+        self.assertTrue(all(getattr(entity, field) == [] for field in PROPERTY_FIELDS))
         self.assertIsNone(QuantityClaim(value='88', unit=None, evidence='88').unit)
 
     def test_manufacturer_name_stays_string(self):
         claim = EntityClaim(value='Yamaha', evidence='Made by Yamaha.')
-        result = to_claims(Extraction(entities=[KeyboardExtraction(name='P-150', manufacturer=[claim])]), claim.evidence)
-        self.assertEqual(result['items'][0]['value'], 'Yamaha')
-        self.assertIsNone(result['items'][0]['unit'])
+        result = claim.model_dump(mode='json')
+        self.assertEqual(result['value'], 'Yamaha')
 
     def test_invalid_quantities_and_unknown_fields_rejected(self):
         for value in ['wide', 'NaN', 'Infinity']:

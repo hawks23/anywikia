@@ -1,1 +1,1 @@
-"""Independent steps used by handler.py; modules also provide standalone CLIs."""
+"""Backend steps called by web_server.py. See README.md for the call flow."""

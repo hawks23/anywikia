@@ -7,8 +7,8 @@ from pathlib import Path
 from rdflib import Graph, Literal, RDFS
 from rdflib.compare import isomorphic
 
-from functions.qlever_runtime import QLeverRuntime, atomic_json
-from functions.rdf_models import KB
+from functions.qlever.qlever_runtime import QLeverRuntime, atomic_json
+from functions.rdf.rdf_models import KB
 from tests.test_rdf_writes import fixture
 
 
@@ -72,7 +72,7 @@ class RebuildTests(unittest.TestCase):
         result = self.runtime.rebuild()
         self.assertEqual(result["generation"], "fresh")
         self.assertEqual(self.runtime.active().name, "fresh")
-        self.assertTrue(isomorphic(expected, Graph().parse(self.runtime.rdf_path, format="nt")))
+        self.assertTrue(isomorphic(expected, Graph().parse(data=self.runtime.rdf_path.read_text(encoding="utf-8"), format="nt")))
         self.assertTrue((self.runtime.old / "keyboards.nt").exists())
         self.assertTrue((self.runtime.root / "generations/fresh/previous-source.nt").exists())
         self.assertFalse((self.runtime.root / "recovery.json").exists())

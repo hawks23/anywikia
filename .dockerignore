@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!web_server.py
+!property_list.json
+!functions/
+!functions/**
+!frontend/
+!frontend/**
+**/__pycache__/
+**/*.pyc

@@ -1,237 +1,126 @@
 # Anywikia
 
-Extract musical-keyboard facts from text with CampusAI, review them against a local
-Keyboards Wikibase graph, and save explicitly confirmed changes to QLever.
+A technical researcher building or maintaining a graph database has to deal with reading, reviewing and writing large amounts of data. This includes checking for latest data online and verifying whether the data is already  present in the database. This can be time consuming and difficult to memorize the queries. 
 
-The CLI extraction pipeline is read-only. The website adds human confirmation,
-property editing, new entities, persistent RDF writes, verification queries, and
-export/rebuild of `keyboards.nt`. The graph supplies matching IDs; it does not
-replace extracted facts with stored values.
+Anywikia is built to ease this process. As a proof of concept, Anywikia works with keyboards wikibase, but could be extended to other use-cases such as medicines as well. 
 
-## Install and run
+It reads a passage about a musical keyboard, extracts facts with supporting evidence, and lets a reviewer choose which facts to save in a local RDF graph. For example, from *"The Yamaha P-150 is 1385 mm wide"*, the program can extract the keyboard's name, the width of 1385, the unit mm, and the sentence as evidence. It looks up the local keyboards RDF for existing data regarding Yamaha P-150 Keyboard. If that data exists, it allows the user to modify that data and replace it with the new reading. The program automatically verifies that the data is in the right data-type and whether the units are correct. In case Yamaha P-150 keyboard entity does not exist in the RDF, then it allows the user to create and add it as a new keyboard, allocating the next available Entity ID (QID) to the new entity.
 
-The backend uses **FastAPI**, served locally by **Uvicorn**. The browser uses plain
-JavaScript, HTML and CSS. CampusAI extracts typed facts; QLever stores the RDF.
-For a step-by-step explanation, API call table, examples and library descriptions,
-read [Understanding the backend](backend-guide.md).
+The feature-set becomes more useful when the user sees a product description brochure about the keyboard. The app allows the user to upload a PDF or Image of the brochure and perform the same activity.
 
-Prerequisite installers: [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/)
-and, optionally, [uv for Python installation](https://docs.astral.sh/uv/getting-started/installation/).
+## Program Flowchart
 
-Recommended: Ubuntu/WSL, Python **3.13**, and Docker Desktop with integration enabled
-for your Ubuntu distribution. Keep a new checkout in WSL's Linux filesystem.
+![Keyboard facts flow from OCR or typed text through matching, review and saving to QLever, with an optional export and index rebuild.](program-flow.png)
 
-```bash
-mkdir -p ~/projects
-cd ~/projects
-git clone https://github.com/hawks23/anywikia.git
-cd anywikia
-python3.13 -m venv .venv313
-source .venv313/bin/activate
-python -m pip install -r requirements.lock.txt
-cp -n .env.example .env
-```
+[web_server.py](web_server.py) connects each HTTP route to its Python function, providing FastAPI endpoints. The browser holds and maintains the draft while the reviewer confirms an existing or new keyboard, checks units and selects claims. 
 
-Set `CAMPUSAI_API_KEY` and `CAMPUSAI_MODEL` in `.env`. Never commit credentials.
-If Python 3.13 is unavailable, install it first (for example with `uv python install
-3.13`, then `uv venv --python 3.13 .venv313`).
+## Important functions
 
-**No QLever installed?** Start Docker Desktop, enable **Settings → Resources → WSL
-Integration** for Ubuntu, and check `docker info` from WSL. The startup helper
-fetches the QLever Docker image, pins its image ID locally, builds the initial
-index from the included RDF, and starts the server. A separate native QLever
-installation or manual `qlever index` command is not needed. The Python lock file
-also includes the QLever CLI and dependencies used by the project.
+| Where to read | What the code does |
+|---|---|
+| [OCR](functions/extract/ocr.py) | `transcribe_document` opens an image or converts a PDF into page images. It calls `transcribe_image` for each page and returns the text in reading order. |
+| [Extraction](functions/extract/extract_input.py) | `extract_entities` prepares the passage and instructions. `structured_completion` requests a CampusAI response using the [extraction models](functions/extract/pydantic_models.py). These define the keyboard properties and the fields for each claim. The descriptions distinguish product features from supported facts: for example, "88 keys" supplies a key count, while "GHS Matte Black Keys" describes the action and finish. |
+| [Exact matching](functions/match/resolve_local.py) | `resolve_extraction` uses `search_matchName` to look up local labels and aliases. The [result models](functions/match/resolved_models.py) keep matches, candidates and warnings alongside the source facts. |
+| [Name suggestions](functions/match/similar_names.py) | `suggest_names` compares a name with cached local names using edit distance. `add_name_suggestions` attaches candidates so the reviewer can choose. |
+| [Graph reads](functions/rdf/rdf_read.py) | `search_entities` finds candidates by name, alias or ID. `inspect_entity` retrieves stored facts. `read_statement_records` turns those facts into rows with values, units and, where available, a statement ID and version for replacement. |
+| [Value rules](functions/rdf/rdf_models.py) | `validate_claim_value` chooses the rules for the property's type. For the width example it turns the reviewed number into an RDF decimal and mm into a unit identifier. |
+| [Graph edits](functions/rdf/rdf_edit.py) | `build_reviewed_graph` copies the graph, selects or creates the keyboard and processes the selected claims. `validate_replacement` checks the version of a statement being replaced. `add_statement_to_graph` adds the fact, its evidence and its unit to the copy. A price belongs to an offer linked to the keyboard. |
+| [Saving](functions/rdf/rdf_store.py) | `RDFStore.save` holds the writer lock while it reads, prepares and applies an edit. `load_or_prepare_operation` records the exact additions and deletions under a request ID. `apply_and_verify_operation` sends them to QLever and reads back the result. A retry uses the same ID so a lost response cannot create a second keyboard. |
+| [Verification](functions/rdf/rdf_verification.py) | `operation_was_applied` looks for the save's marker. `verification_report` checks that the additions are present and the deletions are gone. |
+| [Graph service](functions/rdf/rdf_service.py) | `export_graph` starts one background export. `run_export_job` runs the rebuild, and `status` supplies readiness and progress to the browser. |
+| [Database runtime](functions/qlever/qlever_runtime.py) | `initialize` starts or recovers the saved database. `snapshot` reads triples into Python and `update` sends a SPARQL write. `rebuild` exports the graph, verifies a new index and keeps the previous one available for recovery. |
+| [HTTP handling](functions/api/api_http.py) | `LocalRequestMiddleware` checks local requests, upload sizes and action tokens. `install_error_handlers` returns readable errors. The [request models](functions/api/api_models.py) describe what each endpoint accepts. |
 
-```bash
-python tests/start_qlever.py
-python web_app.py
-```
+An **RDF triple** has a subject, a property and a value. One reviewed fact can require several triples to preserve the value, unit and evidence. In the save code, `proposed_triples - current_triples` gives the triples to insert. Reversing the subtraction gives the triples to delete.
 
-Open **http://localhost:8000**. The writable QLever endpoint is
-**http://127.0.0.1:7072**. First startup can take several minutes.
+## Run with Docker
 
-For QLever's own query editor, run this in another activated terminal:
+Open an Ubuntu terminal in the project folder (`cd ~/anywikia` for this checkout). Run `docker info` and `docker compose version`. If Docker cannot connect, start Docker Engine or Docker Desktop. In WSL, enable Docker Desktop integration for your Ubuntu distribution and retry the checks in that terminal.
+
+1. **Configure CampusAI once.** Run `cp -n .env.example .env`, open `.env`, and enter your `CAMPUSAI_API_KEY`. Connect to the CampusAI VPN before using OCR or extraction.
+2. **Start the app in the foreground on the first run.** Run `bash docker.sh up --build api`. Docker builds the Python API image. The API starts a separate QLever container and builds or resumes the keyboard index. **Leave this terminal open** and wait for `Uvicorn running` on port 8000. If the command exits early, the last lines show which step failed.
+3. **Check the app.** In your browser, open [keyboard Q1](http://127.0.0.1:8000/entities/Q1). Look for `Yamaha P-150` in the response. This checks both the API and the graph. Then open [Anywikia](http://127.0.0.1:8000) to use the app.
+
+**Running in the background.** On subsequent starts, run `bash docker.sh`. Use `bash docker.sh logs -f api` to watch startup. Ctrl-C leaves this log view while the background service continues. With the foreground command in step 2, Ctrl-C stops the service.
+
+**If you see `service "api" is not running`.** The `exec` command needs a running API container. From the project folder, run `bash docker.sh ps -a`. If the API shows `Exited`, read its last messages with `bash docker.sh logs --tail 50 api`. If the API is absent or stopped, use the foreground command in step 2. Wait for Uvicorn before retrying. To check Q1 from inside the container, open a **second Ubuntu terminal** in the project folder and run:
 
 ```bash
-python test_QLeverUI.py
+bash docker.sh exec -T api python -c "import httpx; print(httpx.get('http://127.0.0.1:8000/entities/Q1').raise_for_status().json()['name'])"
 ```
 
-Open the printed URL, normally **http://127.0.0.1:8178/default**. This helper
-starts/resumes the graph and its query UI. Use `--ui-port 8179` if 8178 is occupied.
-The UI image is downloaded on first use. Containers keep running after the helper
-exits. See [how-to-run.md](how-to-run.md) for the complete guide, WSL path workaround,
-verification queries, migration and recovery.
+**Stop or resume.** Run `bash docker.sh down` to stop and remove the API container. QLever runs separately and keeps its data. Run `bash docker.sh` to start the API again. This setup uses the host network and Docker socket and is intended for a trusted local machine.
 
-## Review and save
+## API endpoints
 
-1. Paste text and choose **Extract & match**, or upload/drop one PDF or image to start OCR followed by extraction. Each card reports distinct properties
-   extracted. Suggested IDs remain unconfirmed until you inspect the candidate.
-2. Click **Confirm this match**. A spinner appears during lookup; the card then
-   says **Now editing on QID** and comparisons become available. Alternatively,
-   explicitly confirm a new entity after checking candidates.
-3. Edit values. Existing records include only edited/selected properties. A single
-   stored editable value is automatically selected for replacement. Use **Other
-   save options** for multiple statements or to retain an old value and add another.
-   Duplicate extracted values share one editor: choose an alternative or enter
-   your own. **+ Add property** adds a supported property not already displayed.
-4. Click **Apply changes to QLever** or **Create entity in QLever**, then confirm
-   the property/value summary. The UI reports progress and read-back verification.
-5. Use **Query saved values** to inspect readable entity/property/unit names and
-   optionally reveal the generated SPARQL query.
-6. When ready, click **Save to keyboards.nt and rebuild index**. This exports the
-   live graph, builds/verifies a fresh index and switches QLever to it.
+Start the API using one of the run guides and wait for Uvicorn. For routes marked **token**, get the `csrf` value from `GET /status` and send it in the `X-Anywikia-CSRF` header. POST requests use JSON except for the upload.
 
-Confirmation and draft rerenders preserve open cards, nested sections, your
-compact/expanded view choice and scroll position. Fresh extractions use the
-default layout.
+| Method and path | Input | Result |
+|---|---|---|
+| POST `/ocr` (token) | Multipart field `file`: PDF, PNG, JPEG or WebP, up to 20 MiB | Object containing transcribed `text` |
+| POST `/extract` | `text`, up to 20,000 characters | `entities` containing named keyboards and extracted claims |
+| POST `/match` | Extraction result | Keyboards with matching IDs, suggestions and warnings |
+| GET `/entities?query=...` | Name, alias or ID | Matching IDs and names in `matches` |
+| GET `/entities/{qid}` | Local ID such as `Q1` | Name, ID and stored statements |
+| POST `/changes` (token) | Confirmed keyboard, selected claims and a 32-character lowercase hexadecimal request ID | Save status, entity ID, summary and verification. Retry with the same ID and body after a lost response. |
+| POST `/export` (token) | `{"confirmed":true}` | Background job status. Poll `/status` for completion. |
+| GET `/status` | No body | Readiness, graph endpoint, properties, export progress and CSRF token |
 
-A field edit alone never writes RDF. New entity IDs and full statements are
-allocated server-side. Entity-valued properties can explicitly create a missing
-value entity after searching; its label and QID are included in the same save. Prices create offers linked to keyboards by P24; P25 is
-stored on the offer. Existing prices can be replaced by selecting their statement.
-
-## Persistence and validation
-
-| Action | Running graph | Source `keyboards.nt` |
-| --- | --- | --- |
-| Confirm a save | Updated immediately; persistent update log | Unchanged |
-| Export and rebuild | Switches to verified fresh index | Updated from live graph |
-
-Ordinary saves need no restart. Rebuild locks application writers and briefly
-interrupts queries during the switch. Prior generations and source backups are
-retained. Run setup again to recover an interrupted rebuild.
-
-The server validates property mappings against the actual graph, value datatypes,
-units, confirmed existing or explicitly created entity references, and the preview's graph revision. Counts are
-nonnegative integers; length accepts mm/cm/m, mass g/kg, power W, and price
-DKK/EUR/USD/GBP. Count units are optional. Q199 on a physical measurement means
-no measurement unit was specified; it does not imply mm, cm, or kg. URLs,
-Wikidata IDs and media filenames receive syntax checks, not online verification.
-
-If the result is uncertain, **Check previous update** checks/completes the original
-operation without creating a second entity. Newer draft edits are preserved.
-A recorded update with a verification mismatch is distinguished from a fully
-verified save; diagnostic predicates are retained server-side.
-
-Candidate display names are fetched from the live graph before confirmation.
-Entity inspection uses one targeted query for the selected entity, linked offers,
-statements and quantity/reference metadata, without a whole-graph revision hash.
-Exact lookup queries QLever; fuzzy suggestions use a lazy in-memory name cache.
-The unused entity_list.json export is no longer generated or required. Existing
-copies in older checkouts are ignored and can be deleted without changing RDF.
-
-Keep `.anywikia/`: it holds indexes, persistent updates, private access tokens,
-operation previews, UI state and backups. It is ignored by Git. Browser drafts
-are not durable; **Export review** preserves original extraction and draft JSON,
-but importing that export is not implemented. Do not use external SPARQL writers
-alongside the application's single-writer workflow.
-
-## Code organization
-
-```text
-handler.py                Main orchestrator and graph action dispatcher
-web_app.py                FastAPI routes, frontend files and Uvicorn launcher
-api_models.py             Typed HTTP request fields and strict approval booleans
-api_http.py               Local request protections, body limit and error responses
-test_QLeverUI.py          One-command graph/query-UI launcher
-tests/start_qlever.py     Compatibility graph setup launcher
-functions/
-  ocr.py                  PDF/image transcription shared by CLI and /ocr
-  extract_input.py        CampusAI extraction and supporting context
-  pydantic_models.py      Curated extraction schema and catalog mapping
-  resolve_local.py        Local entity/name resolution
-  resolved_models.py     Grouped resolved records
-  similar_names.py       Lazy fuzzy-match cache
-  web_review.py          Read-only comparison queries and extraction subprocess
-  entity_catalog.py      Readable graph entity-label helper
-  rdf_service.py         Graph workflow and background rebuild jobs
-  rdf_models.py          Trusted write schema and datatype/unit checks
-  rdf_store.py           Preview, SPARQL updates, verification and queries
-  qlever_runtime.py      Docker lifecycle, persistence, rebuild and rollback
-  qlever_ui.py           Managed QLever query UI
-  qlever_checks.py       Server/dataset checks
-  display_results.py     CLI output
-  progress.py            Progress reporting
-frontend/                 Plain JavaScript/CSS review interface; no build step
-property_list.json        Catalog of 30 local properties; 24 supported for review
-keyboards-index/          Versioned RDF and legacy Qleverfile
-```
-
-The legacy Qleverfile targets 7071 and is retained as a reference. The application
-uses the managed 7072 runtime; its helpers do not use the legacy server settings.
-CLI extraction remains available with `python handler.py "Source passage" --json`.
-
-## Reading the code
-
-Start with `handler.py`: `run_pipeline` coordinates extraction, `review_action`
-coordinates read-only browser helpers, and `graph_action` dispatches persistence
-and lifecycle operations. `web_app.py` translates HTTP requests/responses and
-forwards application operations to that handler. CLI launchers do the same.
-
-Follow an operation into `functions/rdf_service.py`, then its implementation in
-`rdf_models.py` (validation), `rdf_store.py` (RDF), or `qlever_runtime.py` (Docker
-and indexes). Read-only browser work lives in `functions/web_review.py`. Public
-entry points and the runtime/store operations have docstrings explaining purpose
-and side effects. Frontend interactions stay in `frontend/`; they send requests
-rather than implementing backend persistence.
-
-The orchestration and graph modules use conventional Black-formatted Python.
-The full call map and persistence boundaries are in [workflow.md](workflow.md).
-The detailed function walkthrough and HTTP contracts are in
-[backend-guide.md](backend-guide.md). With the website running, `/docs` exposes
-the interactive API reference and `/openapi.json` its schema. Use one web worker;
-the runtime remains a local single-user application.
-
-## Limits and testing
-
-The current workflow targets a small local graph (at most 100,000 triples).
-Supporting sentences are model-generated and not verified for truth or exact
-quotation. Fuzzy suggestions require human confirmation; no match does not prove
-an entity is new. Unit conversion and general qualifier/rank editing are not
-implemented. See [limitations.md](limitations.md) for the full scope.
+With the server running, run this example in a second terminal with curl installed. This endpoint calls CampusAI, so it requires the configured API key and VPN connection.
 
 ```bash
-python -m unittest discover -s tests -v
+curl -sS http://127.0.0.1:8000/extract -H 'Content-Type: application/json' -d '{"text":"The carrying case has a padded handle."}'
+```
+
+Expected response: `{"entities":[]}`. A passage describing a supported keyboard can return its name and lists of claims with their evidence. See [interactive request schemas](http://127.0.0.1:8000/docs) for complete payloads.
+
+## Dataset
+
+We use the musical keyboard dataset created and maintained by Finn Aarup Nielsen on the [Keyboards Wikibase](https://keyboards.wikibase.cloud/wiki/Main_Page). Anywikia queries a bundled [RDF snapshot in N-Triples format](keyboards-index/keyboards.nt). The counts below describe that snapshot.
+
+The **keyboard model is the top-level entity in our workflow**. We start with a model and follow its properties outward. For example, start at **Yamaha P-150 (Q1)** and follow **manufacturer (P6)** to **Yamaha (Q2)**. Yamaha is another item with its own properties. Following **width (P2)** from the same keyboard gives the decimal value **1385.0**. When reviewing the sentence *“The Yamaha P-150 is 1385 mm wide"*, the application can store the amount, unit and supporting sentence together.
+
+The snapshot contains **7,380 distinct RDF triples**, **93 items with local Q identifiers**, and **32 distinct local P identifiers**. The items include manufacturers, sellers and saved queries as well as keyboards. In particular, 34 items explicitly link to **keyboard model (Q14)** through **instance of (P11)**. Of the 32 P identifiers, **30 have property definitions** in the [catalog](property_list.json). P28 and P32 appear only with timestamps.
+
+Each Wikibase property declares the kind of value it accepts. The 30 defined properties use eight datatypes:
+
+| Wikibase datatype | Properties | Meaning and example |
+|---|---:|---|
+| `Quantity` | 17 | A numeric amount, with a unit where applicable. Examples include key count (P1), width (P2) and price (P25). |
+| `WikibaseItem` | 6 | A link to another item, such as a manufacturer (P6) or seller (P23). |
+| `ExternalId` | 2 | An identifier in another system, such as a Wikidata item ID (P17). |
+| `Url` | 1 | A web address (P5). |
+| `Time` | 1 | A date or time value (P26). |
+| `Monolingualtext` | 1 | Text paired with its language, such as a question (P27). |
+| `CommonsMedia` | 1 | A Wikimedia Commons media filename, used for an image (P18). |
+| `String` | 1 | Plain text, used for a URL format (P30). |
+
+In RDF, the items and properties have URIs. Literal values in this file include decimals, integers, date-times, plain strings and language-tagged text such as `"Yamaha"@en`. The property's Wikibase datatype tells the application how to interpret that value.
+
+The original snapshot date and redistribution license are unverified. Individual entity timestamps describe those entities. Confirm redistribution terms with the source owner before publishing the dataset.
+
+## Run the Python service locally with uv
+
+Use this route to run the API directly in Ubuntu. Run the commands from the project folder with uv installed (`uv --version`), Docker available (`docker info`), and the CampusAI `.env` configured as above. If the Docker API is already running on port 8000, stop it with `bash docker.sh down` before starting the local API. For PDF input, install Poppler with `sudo apt install poppler-utils`.
+
+```bash
+uv sync --locked
+uv run python -m functions.qlever.setup_graph
+uv run python web_server.py
+```
+
+Wait for graph setup to finish before starting the web server. Leave the server terminal open, then open [Anywikia](http://127.0.0.1:8000). Ctrl-C stops the local server.
+
+`uv sync` creates the project's Python 3.12 virtual environment from `pyproject.toml` and `uv.lock`. To import dependencies from the project's `requirements.txt`, run `uv add -r requirements.txt`. This updates the project metadata, lockfile and virtual environment. Docker installs the same locked versions.
+
+## Test locally
+
+From the project folder, run `uv sync --locked` for the Python suite. The four JavaScript checks also require Node.js (`node --version`). These offline tests use fixtures and can run with the app stopped and the VPN disconnected.
+
+```bash
+uv run python -m unittest discover -s tests
 node tests/test_comparison.cjs
 node tests/test_review_plan.cjs
+node tests/test_source_input.cjs
 node tests/test_review_interactions.cjs
-node --check frontend/app.js
-node --check frontend/comparison.js
-node --check frontend/review-plan.js
-node --check frontend/rdf-review.js
-git diff --check
 ```
-
-Node is needed for frontend tests, not to run the website. Offline tests exercise
-RDF updates using RDFLib and mock Docker lifecycle operations; they are not a live
-QLever compatibility guarantee. User testing established visible saved values and
-an exported RDF snapshot; full automated browser and restart/rebuild checks remain
-outstanding in this environment.
-
-## Versioned RDF and migration
-
-Include exported `keyboards-index/keyboards.nt` in requested commits/pushes.
-The application does not automatically commit or push. Live updates absent from
-that file will not transfer through Git. Export/rebuild before migrating and keep
-the old checkout until the new checkout's queries match. The current RDF includes
-local review/test edits; it is not a pristine upstream snapshot or a statement of
-verified keyboard specifications. Reordering and numeric lexical changes may
-accompany QLever export.
-
-See [workflow.md](workflow.md) for diagrams and
-[documentation-checklist.md](documentation-checklist.md) for release evidence.
-
-
-## PDF and image input
-
-The source panel accepts typed text or one PDF, PNG, JPEG or WebP file (up to
-20 MB). Upload and drag-and-drop both call FastAPI `POST /ocr`, then pass its
-returned text to `/api/extract`. Install updated Python dependencies and Poppler
-(`sudo apt install poppler-utils` in WSL) for PDF conversion. The configured
-CampusAI OCR model must support images. Terminal logs report each completed page.
-
-OCR text appears in the source box. If it exceeds the existing 20,000-character
-extraction limit, it is kept in full and extraction pauses until you shorten it.
-Matching, human review and explicit graph saves follow the existing workflow.
-See [backend-guide.md](backend-guide.md) for the two API calls and their purpose.

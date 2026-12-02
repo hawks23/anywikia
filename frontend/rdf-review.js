@@ -1,13 +1,13 @@
 "use strict";
 // Browser editing only; all validation, RDF construction and writes are server-side.
 let graphStatus = null;
-async function graphRequest(action, payload) {
+async function saveRequest(path, payload) {
   if (!graphStatus) await refreshGraphStatus();
-  return request(`/api/graph/${action}`, {method:"POST", headers:{"Content-Type":"application/json", "X-Anywikia-CSRF":graphStatus.csrf}, body:JSON.stringify(payload)});
+  return request(path, {method:"POST", headers:{"Content-Type":"application/json", "X-Anywikia-CSRF":graphStatus.csrf}, body:JSON.stringify(payload)});
 }
 async function refreshGraphStatus() {
   try {
-    graphStatus = await request("/api/graph/status");
+    graphStatus = await request("/status");
     $("graph-status").textContent = graphStatus.ready ? "Working RDF connected · persistent live updates enabled" : graphStatus.message;
     $("rebuild-status").textContent = graphStatus.rebuild?.message || "Live saves do not require rebuilding. Rebuild exports the graph to keyboards.nt and creates a fresh index.";
     $("rebuild-index").disabled = !graphStatus.ready || graphStatus.rebuild?.status === "running";
@@ -33,7 +33,7 @@ function reviewedRecord(entity) {
   if (!entity.confirmed || !entity.review_match || entity.demo_added) return Promise.resolve({statements:[]});
   if (!entity.write_record || entity.write_record_id !== entity.review_match) {
     entity.write_record_id = entity.review_match;
-    entity.write_record = graphRequest("inspect", {entity_id:entity.review_match}).catch(error => {
+    entity.write_record = fetchRecord(entity.review_match).catch(error => {
       entity.write_record = null; throw error;
     });
   }
@@ -102,7 +102,7 @@ function attachClaimWriteControls(block, entity, prop, claim) {
     search.onclick = async () => {
       candidates.replaceChildren(el("p", "Searching…"));
       try {
-        const data = await graphRequest("search", {text:String(claim.value)});
+        const data = await request(`/entities?query=${encodeURIComponent(claim.value)}`);
         candidates.replaceChildren();
         for (const candidate of data.matches) {
           const button = el("button", `Confirm ${candidate.name} (${candidate.id})`);
@@ -143,7 +143,7 @@ function writePayload(entity, record) {
     const plan = planClaimChange(prop, claim, rows, entity.demo_added);
     claims.push({property_id:prop.property_id, value:String(claim.value ?? ""), unit:claim.unit ?? null,
       value_id:claim.value_id ?? null, value_confirmed:claim.value_confirmed === true, create_value_entity:claim.create_value_entity === true,
-      action:plan.action, statement:plan.statement, evidence:claim.evidence || "", manual:claim.manual === true || claim.edited === true});
+      action:plan.action, statement:plan.statement, expected_version:rows.find(r => r.statement === plan.statement)?.version ?? null, evidence:claim.evidence || "", manual:claim.manual === true || claim.edited === true});
   }
   return {mode:entity.demo_added ? "new" : "existing", confirmed:entity.confirmed === true,
     target_id:entity.demo_added ? null : (entity.review_match || null), name:entity.name,
@@ -198,7 +198,7 @@ function attachEntityWriteControls(entity, body, card) {
   }
   card.addEventListener("draftchange", showDraft);
   apply.onclick = async () => {
-    // Freeze this entity while its validated preview and confirmation are in flight.
+    // Keep the confirmed request unchanged until its result is known.
     const inputs = [...card.querySelectorAll("input, select, button")].map(node => [node,node.disabled]);
     for (const [node] of inputs) node.disabled = true;
     controls.setAttribute("aria-busy", "true");
@@ -209,26 +209,27 @@ function attachEntityWriteControls(entity, body, card) {
       const signature = selectedDraftSignature(entity);
       const retry = !!entity.pending_save;
       // Retain original statement IDs on retry, even if the write already succeeded.
-      const record = retry ? entity.pending_save.record : entity.demo_added ? {statements:[]} : await graphRequest("inspect", {entity_id:entity.review_match});
+      const record = retry ? entity.pending_save.record : await reviewedRecord(entity);
       const payload = retry ? entity.pending_save.payload : writePayload(entity, record);
       if (!retry && !payload.claims.length) throw new Error("Select at least one change.");
-      const preview = retry ? entity.pending_save.preview : await graphRequest("preview", payload);
-      const lines = preview.summary.map(item => {
-        const spec = graphStatus.properties.find(p => p.property_id === item.property);
-        const old = record.statements.find(r => r.statement === item.replaces);
-        return `${spec?.label || item.property}: ${old ? old.value + " → " : item.action + " "}${item.value} ${item.unit || ""}${item.action === "create value entity" ? " (" + item.subject + ")" : ""}`;
+      const lines = payload.claims.map(item => {
+        const spec = graphStatus.properties.find(p => p.property_id === item.property_id);
+        const old = record.statements.find(r => r.statement === item.statement);
+        return `${spec?.label || item.property_id}: ${old ? old.value + " → " : item.action + " "}${item.value} ${item.unit || ""}`;
       });
-      status.textContent = "Changes checked · waiting for your confirmation.";
-      if (!retry && !confirm(`${preview.new_entity ? "Create" : "Update"} ${entity.name} (${preview.entity_id})?\n\n${lines.join("\n")}\n\nThis applies the selected changes to live QLever.`)) {
+      if (!retry && !confirm(`${entity.demo_added ? "Create" : "Update"} ${entity.name}?\n\n${lines.join("\n")}\n\nApply these changes to live QLever?`)) {
         showDraft(); return;
       }
-      if (!retry) entity.pending_save = {signature, preview, record, payload};
+      if (!retry) {
+        payload.request_id = crypto.randomUUID().replaceAll("-", "");
+        entity.pending_save = {signature, record, payload};
+      }
       const draftChanged = entity.pending_save.signature !== signature;
       status.textContent = "Applying changes to QLever and verifying saved values…"; apply.textContent = "Applying…";
-      const saved = await graphRequest("confirm", {preview_id:preview.preview_id,confirmed:true});
+      const saved = await saveRequest("/changes", entity.pending_save.payload);
       entity.subject_id = saved.entity_id; entity.review_match = saved.entity_id;
       entity.demo_added = false; entity.confirmed = !entity.pending_save.payload || entity.name === entity.pending_save.payload.name; entity.saved_operation = saved.operation_id;
-      entity.pending_save = null; entity.write_record = null;
+      entity.pending_save = null; entity.write_record = null; recordCache.delete(saved.entity_id);
       if (!draftChanged) for (const prop of Object.values(entity.properties)) for (const claim of prop.claims) {
         claim.include_change = false; claim.edited = false; claim.save_mode = "auto"; claim.statement = null; claim.create_value_entity = false; claim.value_confirmed = false;
       }
@@ -242,6 +243,13 @@ function attachEntityWriteControls(entity, body, card) {
       updatedCard.open = true;
       updatedCard.querySelector(".write-controls").scrollIntoView({block:"nearest"});
     } catch (error) {
+      // A rejected request was not applied; let the user correct and review it.
+      // Keep the original payload on network/server errors where the result is uncertain.
+      if (error.status === 400 || error.status === 403) {
+        entity.pending_save = null;
+        entity.write_record = null;
+        recordCache.delete(entity.review_match);
+      }
       status.className = "save-status warning";
       status.textContent = `${error.message}${entity.pending_save ? " Click Check previous update to verify or complete the original save; your newer edits will be kept." : " No new save was confirmed by this attempt."}`;
       apply.textContent = entity.pending_save ? "Check previous update" : entity.demo_added ? "Create entity in QLever" : "Apply changes to QLever";
@@ -258,27 +266,22 @@ async function runVerification(qid) {
   $("verify-entity").value = qid;
   const out = $("verify-results"); out.textContent = "Querying live RDF…";
   try {
-    const result = await graphRequest("verify", {entity_id:qid, property_id:$("verify-property").value || null});
+    const result = await request(`/entities/${encodeURIComponent(qid)}`);
+    const selected = $("verify-property").value;
+    const rows = result.statements.filter(row => !selected || row.property_id === selected);
     out.replaceChildren();
-    const details = el("details"); details.append(el("summary", "Show SPARQL query"), el("pre", result.query));
     const table = el("table"); const header = el("tr");
-    for (const name of ["Entity", "Property", "Value", "Unit"]) header.append(el("th", name)); table.append(header);
-    for (const row of result.results.results.bindings) {
+    for (const name of ["Entity", "Property", "Value", "Unit"]) header.append(el("th", name));
+    table.append(header);
+    for (const row of rows) {
       const tr = el("tr");
-      const pid = row.property?.value.split('/').pop();
-      const spec = graphStatus.properties.find(p => p.property_id === pid);
-      const entityId = row.subject?.value.split('/').pop();
-      const unit = row.unit?.value;
-      const unitText = unit?.endsWith('/Q199') ? (spec?.count ? "Not required (count)" : "Not specified in RDF") : friendlyUnit(unit) || "—";
-      const cells = [row.subjectLabel ? `${row.subjectLabel.value} (${entityId})` : entityId,
-        `${spec?.label || row.propertyLabel?.value || pid} (${pid})`,
-        row.valueLabel?.value || row.value?.value, unitText];
-      cells.forEach((value,index) => { const td = el("td", value || "—"); td.title = [row.subject?.value,row.property?.value,row.value?.value,unit][index] || ""; tr.append(td); });
+      for (const value of [row.subject.split("/").pop(), row.label, row.value_label || row.value, friendlyUnit(row.unit_uri)]) {
+        tr.append(el("td", value || "—"));
+      }
       table.append(tr);
     }
-    out.append(details);
     out.append(table);
-    if (!result.results.results.bindings.length) out.append(el("p", "No matching values found."));
+    if (!rows.length) out.append(el("p", "No matching values found."));
     out.scrollIntoView({block:"nearest"});
   } catch (error) { out.textContent = error.message; }
 }
@@ -288,7 +291,7 @@ $("rebuild-index").onclick = async () => {
   if (!confirm("Export the live graph to keyboards.nt and rebuild its index? Writes will be locked, queries may briefly pause, and the original RDF and previous index will be retained as backups.")) return;
   $("rebuild-index").disabled = true;
   $("rebuild-status").textContent = "Starting export and rebuild… Please wait.";
-  try { await graphRequest("rebuild", {confirmed:true}); await refreshGraphStatus(); }
+  try { await saveRequest("/export", {confirmed:true}); await refreshGraphStatus(); }
   catch (error) { $("rebuild-status").textContent = error.message; $("rebuild-index").disabled = false; }
 };
 refreshGraphStatus();
