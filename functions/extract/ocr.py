@@ -12,9 +12,8 @@ from openai import OpenAI
 from pdf2image import convert_from_path
 from PIL import Image
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
-# Original transcription instructions, unchanged.
 TRANSCRIPTION_PROMPT = """You are a document transcription model specializing in musical keyboard instruments: digital pianos, synthesizers with keyboards, organs, stage pianos, arranger keyboards, and MIDI keyboard controllers.
 
 The supplied image is a musical keyboard specification sheet or product-description page. “Keyboard” means the musical instrument, not a computer keyboard.
