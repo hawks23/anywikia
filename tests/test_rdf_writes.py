@@ -11,22 +11,22 @@ from unittest.mock import patch
 from rdflib import Graph, Literal, RDF, RDFS, SKOS, URIRef, XSD
 from rdflib.compare import isomorphic
 
-from functions.rdf_models import (
+from functions.rdf.rdf_models import (
     APP,
     BASE,
     KB,
     WB,
     ClaimEdit,
     WriteRequest,
-    value_terms,
+    validate_claim_value,
     property_catalog,
 )
-from functions.rdf_store import (
+from functions.rdf.rdf_store import (
     RDFStore,
-    add_statement,
-    build_change,
-    predicate,
-    records,
+    add_statement_to_graph,
+    build_reviewed_graph,
+    property_uri,
+    read_statement_records,
 )
 
 
@@ -41,9 +41,9 @@ def fixture():
             ("statementProperty", "statement/"),
             ("statementValue", "statement/value/"),
         ]:
-            graph.add((KB[pid], WB[attr], predicate(kind, pid)))
+            graph.add((KB[pid], WB[attr], property_uri(kind, pid)))
     # Price's offer relationship is deliberately not in the user property dropdown.
-    graph.add((KB.P24, WB.directClaim, predicate("direct/", "P24")))
+    graph.add((KB.P24, WB.directClaim, property_uri("direct/", "P24")))
     graph.add((KB.Q1, RDFS.label, Literal("Keyboard", lang="en")))
     graph.add((KB.Q2, RDFS.label, Literal("Maker", lang="en")))
     graph.add((KB.Q1, SKOS.altLabel, Literal("P150", lang="en")))
@@ -122,7 +122,7 @@ class RDFWriteTests(unittest.TestCase):
         result = self.store.save(data)
         self.assertEqual(result["entity_id"], "Q3")
         self.store.save(data)
-        self.assertIn((KB.Q3, predicate("direct/", "P9"), KB.Q4), self.runtime.graph)
+        self.assertIn((KB.Q3, property_uri("direct/", "P9"), KB.Q4), self.runtime.graph)
         self.assertIn(
             (KB.Q4, RDFS.label, Literal("Maroon", lang="en")), self.runtime.graph
         )
@@ -156,10 +156,10 @@ class RDFWriteTests(unittest.TestCase):
     def test_add_persists_complete_quantity_and_verifies(self):
         result = self.save(payload())
         self.assertTrue(result["verified"])
-        row = records(self.runtime.graph, KB.Q1)[0]
+        row = read_statement_records(self.runtime.graph, KB.Q1)[0]
         self.assertEqual(row["unit_uri"], "http://www.wikidata.org/entity/Q174728")
         self.assertIn(
-            (KB.Q1, predicate("direct/", "P2"), Literal("100", datatype=XSD.decimal)),
+            (KB.Q1, property_uri("direct/", "P2"), Literal("100", datatype=XSD.decimal)),
             self.runtime.graph,
         )
         self.assertEqual(len(self.store.inspect("Q1")["statements"]), 1)
@@ -202,7 +202,7 @@ class RDFWriteTests(unittest.TestCase):
         data = payload()
         data["claims"][0]["value"] = "100.0"
         self.save(data)
-        row = records(self.runtime.graph, KB.Q1)[0]
+        row = read_statement_records(self.runtime.graph, KB.Q1)[0]
         data["claims"][0].update(
             value="100",
             unit="mm",
@@ -259,13 +259,13 @@ class RDFWriteTests(unittest.TestCase):
         data = payload()
         data["claims"][0]["value"] = "100.00"
         self.save(data)
-        self.assertEqual(len(records(self.runtime.graph, KB.Q1)), 1)
+        self.assertEqual(len(read_statement_records(self.runtime.graph, KB.Q1)), 1)
 
     def test_ambiguous_quantity_cannot_be_replaced(self):
         self.save(payload())
-        row = records(self.runtime.graph, KB.Q1)[0]
+        row = read_statement_records(self.runtime.graph, KB.Q1)[0]
         node = self.runtime.graph.value(
-            URIRef(row["statement"]), predicate("statement/value/", "P2")
+            URIRef(row["statement"]), property_uri("statement/value/", "P2")
         )
         self.runtime.graph.add(
             (node, WB.quantityUnit, URIRef("http://www.wikidata.org/entity/Q11573"))
@@ -288,7 +288,7 @@ class RDFWriteTests(unittest.TestCase):
             unit="cm",
         )
         with self.assertRaisesRegex(ValueError, "does not take a unit"):
-            value_terms(claim, self.runtime.graph)
+            validate_claim_value(claim, self.runtime.graph)
 
     def test_new_entity_and_price_linked_offer(self):
         data = payload()
@@ -299,10 +299,10 @@ class RDFWriteTests(unittest.TestCase):
         saved = self.save(data)
         target = KB[saved["entity_id"]]
         self.assertIn((target, RDF.type, APP.Keyboard), self.runtime.graph)
-        offers = list(self.runtime.graph.subjects(predicate("direct/", "P24"), target))
+        offers = list(self.runtime.graph.subjects(property_uri("direct/", "P24"), target))
         self.assertEqual(len(offers), 1)
         self.assertFalse(
-            list(self.runtime.graph.objects(target, predicate("direct/", "P25")))
+            list(self.runtime.graph.objects(target, property_uri("direct/", "P25")))
         )
         self.assertEqual(
             sum(
@@ -317,7 +317,7 @@ class RDFWriteTests(unittest.TestCase):
         data = payload()
         data["claims"][0]["value"] = "200"
         self.save(data)
-        rows = records(self.runtime.graph, KB.Q1)
+        rows = read_statement_records(self.runtime.graph, KB.Q1)
         selected = next(r for r in rows if r["value"] == "100")
         data["claims"][0].update(
             action="replace",
@@ -327,21 +327,21 @@ class RDFWriteTests(unittest.TestCase):
         )
         self.save(data)
         self.assertEqual(
-            {r["value"] for r in records(self.runtime.graph, KB.Q1)}, {"150", "200"}
+            {r["value"] for r in read_statement_records(self.runtime.graph, KB.Q1)}, {"150", "200"}
         )
         self.assertEqual(
             {
                 str(v)
-                for v in self.runtime.graph.objects(KB.Q1, predicate("direct/", "P2"))
+                for v in self.runtime.graph.objects(KB.Q1, property_uri("direct/", "P2"))
             },
             {"150", "200"},
         )
 
     def test_replacement_cannot_target_other_entity_or_qualified_statement(self):
         self.save(payload())
-        row = records(self.runtime.graph, KB.Q1)[0]
+        row = read_statement_records(self.runtime.graph, KB.Q1)[0]
         self.runtime.graph.add(
-            (URIRef(row["statement"]), predicate("qualifier/", "P26"), Literal("2026"))
+            (URIRef(row["statement"]), property_uri("qualifier/", "P26"), Literal("2026"))
         )
         data = payload()
         data["claims"][0].update(action="replace", statement=row["statement"])
@@ -402,7 +402,7 @@ class RDFWriteTests(unittest.TestCase):
     def test_repeated_add_does_not_duplicate_statements(self):
         self.save(payload())
         self.save(payload())
-        self.assertEqual(len(records(self.runtime.graph, KB.Q1)), 1)
+        self.assertEqual(len(read_statement_records(self.runtime.graph, KB.Q1)), 1)
 
     def test_multiline_evidence_and_sparql_injection_remain_literals(self):
         text = 'Quoted "text"\n }; DELETE WHERE { ?s ?p ?o }; #'
@@ -423,7 +423,7 @@ class RDFWriteTests(unittest.TestCase):
 
     def test_model_never_mutates_original_graph(self):
         before = self.runtime.snapshot()
-        build_change(self.runtime.graph, WriteRequest.model_validate(payload()), "test")
+        build_reviewed_graph(self.runtime.graph, WriteRequest.model_validate(payload()), "test")
         self.assertTrue(isomorphic(before, self.runtime.graph))
 
     def test_entity_value_requires_confirmed_existing_qid(self):
@@ -433,7 +433,7 @@ class RDFWriteTests(unittest.TestCase):
             self.save(data)
         data["claims"][0]["value_confirmed"] = True
         self.save(data)
-        self.assertIn((KB.Q1, predicate("direct/", "P6"), KB.Q2), self.runtime.graph)
+        self.assertIn((KB.Q1, property_uri("direct/", "P6"), KB.Q2), self.runtime.graph)
 
     def test_unit_dimension_datatype_and_range_validation(self):
         for pid, value, unit in [
@@ -445,24 +445,44 @@ class RDFWriteTests(unittest.TestCase):
             ("P2", "0", "mm"),
             ("P25", "10", "JPY"),
             ("P16", "Infinity", "W"),
-            ("P1", "12", "kg"),
         ]:
             with self.subTest(pid=pid, value=value, unit=unit), self.assertRaises(
                 ValueError
             ):
-                value_terms(
+                validate_claim_value(
                     ClaimEdit(property_id=pid, value=value, unit=unit),
                     self.runtime.graph,
                 )
 
-    def test_url_id_media_validation(self):
+    def test_url_and_external_id_validation(self):
         for pid, value in [
             ("P5", "javascript:alert(1)"),
             ("P17", "123"),
-            ("P18", "https://example.org/image.png"),
         ]:
             with self.subTest(pid=pid), self.assertRaises(ValueError):
-                value_terms(ClaimEdit(property_id=pid, value=value), self.runtime.graph)
+                validate_claim_value(ClaimEdit(property_id=pid, value=value), self.runtime.graph)
+
+    def test_counts_ignore_unit_text_and_use_dimensionless_unit(self):
+        value, unit = validate_claim_value(
+            ClaimEdit(property_id="P1", value="12", unit="kg"), self.runtime.graph
+        )
+        self.assertEqual(value, Literal("12", datatype=XSD.decimal))
+        self.assertEqual(unit, URIRef("http://www.wikidata.org/entity/Q199"))
+
+    def test_media_is_stored_as_reviewed_text(self):
+        text = "https://example.org/image.png"
+        value, unit = validate_claim_value(
+            ClaimEdit(property_id="P18", value=text), self.runtime.graph
+        )
+        self.assertEqual(value, Literal(text))
+        self.assertIsNone(unit)
+
+    def test_quantity_conversion_uses_catalog_without_live_schema(self):
+        value, unit = validate_claim_value(
+            ClaimEdit(property_id="P2", value="1.25e2", unit="mm"), Graph()
+        )
+        self.assertEqual(value, Literal("125", datatype=XSD.decimal))
+        self.assertEqual(unit, URIRef("http://www.wikidata.org/entity/Q174789"))
 
     def test_entity_read_rejects_injection(self):
         with self.assertRaises(ValueError):
