@@ -5,8 +5,8 @@ from unittest.mock import patch
 
 from rdflib import Literal, RDFS, URIRef
 
-from functions.rdf_models import KB, WB, PROV
-from functions.rdf_store import add_statement, predicate, records
+from functions.rdf.rdf_models import KB, WB, PROV
+from functions.rdf.rdf_store import add_statement_to_graph, property_uri, read_statement_records
 from tests import test_rdf_writes as fixtures
 from tests.test_rdf_writes import payload
 
@@ -16,7 +16,7 @@ class EntityInspectionTests(unittest.TestCase):
     save = fixtures.RDFWriteTests.save
 
     def test_direct_only_value_remains_visible_but_cannot_be_replaced(self):
-        self.runtime.graph.add((KB.Q1, predicate("direct/", "P2"), Literal(120)))
+        self.runtime.graph.add((KB.Q1, property_uri("direct/", "P2"), Literal(120)))
         row = self.store.inspect("Q1")["statements"][0]
         self.assertEqual(row["value"], "120")
         self.assertIsNone(row["statement"])
@@ -37,10 +37,10 @@ class EntityInspectionTests(unittest.TestCase):
             )
         )
         graph = self.runtime.graph
-        statement = next(graph.objects(KB.Q1, predicate("", "P2")))
-        graph.add((statement, predicate("qualifier/", "P1"), Literal(1)))
+        statement = next(graph.objects(KB.Q1, property_uri("", "P2")))
+        graph.add((statement, property_uri("qualifier/", "P1"), Literal(1)))
         graph.add((KB.Q999, RDFS.label, Literal("Unrelated")))
-        add_statement(
+        add_statement_to_graph(
             graph,
             KB.Q999,
             "P2",
@@ -51,7 +51,7 @@ class EntityInspectionTests(unittest.TestCase):
             "Other",
             False,
         )
-        expected = records(graph, KB.Q1)
+        expected = read_statement_records(graph, KB.Q1)
         queries = []
         returned = []
         query = self.runtime.query
@@ -67,7 +67,7 @@ class EntityInspectionTests(unittest.TestCase):
             "snapshot",
             side_effect=AssertionError("Full snapshot forbidden"),
         ), patch.object(self.runtime, "query", side_effect=capture), patch(
-            "functions.rdf_store.revision",
+            "functions.rdf.rdf_store.graph_version",
             side_effect=AssertionError("Global digest forbidden"),
         ):
             actual = self.store.inspect("Q1")
@@ -96,11 +96,11 @@ class EntityInspectionTests(unittest.TestCase):
     def test_ambiguous_quantity_stays_protected(self):
         self.save(payload())
         graph = self.runtime.graph
-        statement = next(graph.objects(KB.Q1, predicate("", "P2")))
-        node = next(graph.objects(statement, predicate("statement/value/", "P2")))
+        statement = next(graph.objects(KB.Q1, property_uri("", "P2")))
+        node = next(graph.objects(statement, property_uri("statement/value/", "P2")))
         graph.add((node, WB.quantityUnit, KB.Q2))
         self.assertCountEqual(
-            self.store.inspect("Q1")["statements"], records(graph, KB.Q1)
+            self.store.inspect("Q1")["statements"], read_statement_records(graph, KB.Q1)
         )
         self.assertFalse(self.store.inspect("Q1")["statements"][0]["replaceable"])
 
@@ -114,10 +114,12 @@ class EntityInspectionTests(unittest.TestCase):
     def test_repository_rdf_matches_full_graph_inspection(self):
         from functions.config import RDF_PATH
 
-        self.runtime.graph.parse(RDF_PATH, format="nt")
+        # Pass an open file so RDFLib does not reinterpret a Windows UNC path as a URL.
+        with RDF_PATH.open("rb") as source:
+            self.runtime.graph.parse(file=source, format="nt")
         for qid in ("Q1", "Q13", "Q34"):
             with self.subTest(qid=qid):
                 self.assertCountEqual(
                     self.store.inspect(qid)["statements"],
-                    records(self.runtime.graph, KB[qid]),
+                    read_statement_records(self.runtime.graph, KB[qid]),
                 )
