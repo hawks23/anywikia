@@ -7,8 +7,8 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 import web_server
-from functions import rdf_service
-from functions.rdf_store import RDFStore
+from functions.rdf import rdf_service
+from functions.rdf.rdf_store import RDFStore
 from tests.test_rdf_writes import MemoryRuntime, payload
 
 
@@ -45,7 +45,7 @@ class GraphHTTPTests(unittest.TestCase):
             response = self.post("/extract", {"text": "Keyboard is 999 cm wide"})
         self.assertEqual(response.status_code, 200)
         extract.assert_called_once_with("Keyboard is 999 cm wide")
-        with patch("functions.resolve_local.search_local", return_value=[{"id": "Q1"}]):
+        with patch("functions.match.resolve_local.search_matchName", return_value=[{"id": "Q1"}]):
             matched = self.post("/match", response.json())
         self.assertEqual(matched.status_code, 200, matched.text)
         keyboard = matched.json()["entities"][0]
