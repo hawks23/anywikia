@@ -1,10 +1,12 @@
 """Shared paths and endpoint for the local Keyboards snapshot."""
 
+import os
 from pathlib import Path
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
-INDEX_DIR = PROJECT_DIR / "keyboards-index"
+DATA_DIR = Path(os.environ.get("ANYWIKIA_DATA_DIR", PROJECT_DIR))
+INDEX_DIR = DATA_DIR / "keyboards-index"
 RDF_PATH = INDEX_DIR / "keyboards.nt"
-# The managed writable graph is deliberately separate from the old 7071 server.
+# QLever serves the writable keyboard graph on this local endpoint.
 SPARQL_ENDPOINT = "http://127.0.0.1:7072"
-RUNTIME_DIR = PROJECT_DIR / ".anywikia"
+RUNTIME_DIR = DATA_DIR / ".anywikia"
