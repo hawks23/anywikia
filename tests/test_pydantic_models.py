@@ -10,7 +10,7 @@ if __package__ in (None, ""):
 
 from pydantic import ValidationError
 from openai.lib._pydantic import to_strict_json_schema
-from functions.pydantic_models import (
+from functions.extract.pydantic_models import (
     Extraction, KeyboardExtraction, QuantityClaim, EntityClaim, TextClaim,
     PROPERTY_FIELDS,
 )
